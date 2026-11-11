@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+-- Durable view state is presentation-only. Authentication input is Rust-owned.
+return {
+    stores = {
+        hour = "12", minute = "00", period = "AM", date = "",
+        bullets = 0, prompt = "Enter your password  →", status = "",
+        caps = false, layout = "English (US)", focus = 0, active = true,
+        scale = 1, can_restart = false, can_power = false, mode = "bedtime",
+    },
+    actions = {
+        submit = function(_) end,
+        layout_next = function(_) end,
+        restart = function(_) end,
+        poweroff = function(_) end,
+    },
+    computed = {},
+}

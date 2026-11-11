@@ -1,0 +1,19 @@
+[package]
+name = "clasp"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bead-core = { git = "https://github.com/nacre-desktop/bead", rev = "63f5b20839fae450cf98e030fa54c6b95fe59a01" }
+bead-render = { git = "https://github.com/nacre-desktop/bead", rev = "63f5b20839fae450cf98e030fa54c6b95fe59a01", default-features = false }
+bead-ui = { git = "https://github.com/nacre-desktop/bead", rev = "63f5b20839fae450cf98e030fa54c6b95fe59a01" }
+libc = "0.2"
+zeroize = "1"
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+smithay-client-toolkit = { version = "=0.21.1", default-features = false, features = ["calloop", "system"] }
+wayland-client = "=0.31.15"
+xkbcommon = "0.8"

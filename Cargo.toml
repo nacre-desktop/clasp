@@ -1,0 +1,13 @@
+[workspace]
+members = ["crates/clasp"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.99"
+license = "GPL-3.0-only"
+publish = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

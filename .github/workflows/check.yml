@@ -1,0 +1,31 @@
+name: Clasp isolated checks
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:24.04
+      options: --cpus=8 --memory=16g --ulimit memlock=8388608:8388608
+    defaults:
+      run:
+        shell: nice -n 10 bash -e -o pipefail {0}
+    steps:
+      - name: Container dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y ca-certificates curl git build-essential pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev libpam0g-dev python3 fonts-dejavu-core
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f
+        with:
+          toolchain: 1.99.0
+          components: rustfmt, clippy
+          cache: false
+      - name: Complete code checks
+        run: bash tools/check.sh
+      - name: Disposable same-user PAM and batched conversations
+        run: bash tools/check-pam.sh

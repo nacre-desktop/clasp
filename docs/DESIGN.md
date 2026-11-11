@@ -2,6 +2,9 @@
 
 2026-11-11 · Design only · Private repository
 
+This is the D1 baseline. Implementation progress and remaining M0 gates are in
+[M0.md](M0.md); resolved owner choices are in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
+
 ## Recommendation and scope
 
 Build one Bead application with `clasp lock` and `clasp greeter` modes. Share
@@ -349,7 +352,8 @@ errors change. Decorations may animate smoothly over an already opaque frame;
 no blank first frame, desktop reveal or animation that delays secure readiness.
 
 At login, use a neutral packaged wallpaper and palette or an administrator's
-explicit sanitized export to `/var/lib/clasp/theme`. Never infer a private user's
+explicit sanitized export using the [appearance contract](appearance-export.md).
+Never infer a private user's
 wallpaper by reading their home before login. In a locked user session, consume
 the latest validated palette/static wallpaper snapshot; use a safe fallback if
 missing. Don't start video decoding, Orient recomputation, a dashboard service

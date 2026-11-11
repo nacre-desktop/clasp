@@ -1,8 +1,29 @@
 # CLASP-D1 — decisions for the owner
 
-2026-11-11. These are proposals, not approvals to install or switch anything.
-The [design](DESIGN.md) uses the recommendations below so implementation can be
-scoped without another architecture exercise.
+2026-11-11. Owner resolutions below supersede the earlier recommendations.
+None authorizes installation or a live switch. See the [design](DESIGN.md) and
+[M0 acceptance record](M0.md).
+
+## Resolved by the owner — 2026-11-11 (M0)
+
+- **License: GPL-3.0-only.** LICENSE must precede implementation.
+- **Look:** rebuild the current Hyprlock arrangement in native Bead/Luau:
+  offset large hour/minute clock with AM/PM, uppercase date, bottom password
+  pearl and small mode label. Use Nacre Orient roles, fonts and pearl/bar tokens.
+- **Wallpaper:** the user's current static Nacre wallpaper and Orient snapshot.
+  Blur at rest, smoothly sharpen while typing, blur after a short idle. Decoration
+  sits over an opaque frame, never gates `locked`, and never reveals the session.
+  Reduced motion uses a static blurred image. No blank initial frame.
+- **Content:** authentication, clock/date and minimal power controls. No
+  notification previews or media titles.
+- **M0 accessibility:** keyboard-only, visible focus, layout switching, Caps Lock
+  indication, wallpaper-independent contrast and 1.5× scale.
+- **M1 appearance:** design a validated static image plus palette JSON export
+  to a root-owned system target. Do not install it. M0 reads only the user's
+  own snapshot in lock mode.
+
+The table below retains the earlier proposals for decisions outside those
+explicit resolutions; it is not installation authorization.
 
 | Decision | Options | Recommendation and consequence |
 |---|---|---|
@@ -24,9 +45,10 @@ scoped without another architecture exercise.
 
 These need evidence rather than a preference vote:
 
-- Bead has masked input, but its complete secret lifecycle has not been audited.
-  Prove that passwords cannot enter Luau stores, debug output, snapshots, undo,
-  clipboard or retained text buffers before using it for real authentication.
+- **Bead input audit resolved for M0:** the pinned masked input is store-backed
+  and unsuitable for secrets. Clasp uses non-input drawing components and a
+  separate protected native input path; [M0](M0.md) records evidence and the
+  unavoidable PAM ABI-copy limit. No framework patch is required by this path.
 - Nacre-niri's lock acquisition can abort on render failure before `locked`.
   Prove secure failure and suspend ordering; report any required compositor fix
   as a separate unit. Established-lock client death is a different case.

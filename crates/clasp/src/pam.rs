@@ -1,0 +1,549 @@
+//! Same-UID PAM worker and bounded binary prompt protocol.
+//!
+//! Run `serve_worker` only in a dedicated child with a private UnixStream.
+//! The parent protocol contains prompt text and opaque response bytes only;
+//! it must never route response bytes through Luau, serde, or logging.
+
+use std::{
+    ffi::{CStr, CString},
+    io::{self, Read, Write},
+    os::unix::net::UnixStream,
+    ptr,
+    time::Duration,
+};
+
+const MAX_FRAME: usize = 4096;
+const MAX_PROMPTS: usize = 32;
+const SERVICE: &[u8] = b"clasp-lock\0";
+const PROMPT_OFF: i32 = 1;
+const PROMPT_ON: i32 = 2;
+const ERROR_MSG: i32 = 3;
+const TEXT_INFO: i32 = 4;
+const PAM_SUCCESS: i32 = 0;
+const PAM_AUTH_ERR: i32 = 7;
+const PAM_USER: i32 = 2;
+const PAM_CONV_ERR: i32 = 19;
+const PAM_SILENT: i32 = 0x8000;
+const PAM_DISALLOW_NULL_AUTHTOK: i32 = 0x0001;
+
+#[repr(C)]
+struct PamHandle {
+    _private: [u8; 0],
+}
+#[repr(C)]
+struct PamMessage {
+    msg_style: i32,
+    msg: *const libc::c_char,
+}
+#[repr(C)]
+struct PamResponse {
+    resp: *mut libc::c_char,
+    resp_retcode: i32,
+}
+#[repr(C)]
+struct PamConv {
+    conv: Option<
+        unsafe extern "C" fn(
+            i32,
+            *mut *const PamMessage,
+            *mut *mut PamResponse,
+            *mut libc::c_void,
+        ) -> i32,
+    >,
+    appdata_ptr: *mut libc::c_void,
+}
+
+#[link(name = "pam")]
+unsafe extern "C" {
+    fn pam_start(
+        service: *const libc::c_char,
+        user: *const libc::c_char,
+        conv: *const PamConv,
+        handle: *mut *mut PamHandle,
+    ) -> i32;
+    fn pam_authenticate(handle: *mut PamHandle, flags: i32) -> i32;
+    fn pam_acct_mgmt(handle: *mut PamHandle, flags: i32) -> i32;
+    fn pam_get_item(
+        handle: *const PamHandle,
+        item_type: i32,
+        item: *mut *const libc::c_void,
+    ) -> i32;
+    fn pam_end(handle: *mut PamHandle, status: i32) -> i32;
+}
+
+/// Worker entry point. The child should be killed by its parent on cancellation
+/// using the exact recorded PID; this function never has an unlock capability.
+pub fn serve_worker(mut stream: UnixStream) -> io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(60)))?;
+    if unsafe { libc::getuid() } != unsafe { libc::geteuid() }
+        || unsafe { libc::getgid() } != unsafe { libc::getegid() }
+    {
+        write_result(&mut stream, 2)?;
+        return Ok(());
+    }
+    let uid = unsafe { libc::getuid() };
+    // Linux-PAM otherwise falls back to "other" when a service is missing.
+    if !dedicated_policy_available() {
+        write_result(&mut stream, 2)?;
+        return Ok(());
+    }
+    let username = current_username(uid)?;
+    let mut context = Conversation {
+        stream: &mut stream,
+        prompts: 0,
+    };
+    let conv = PamConv {
+        conv: Some(conversation),
+        appdata_ptr: (&mut context as *mut Conversation<'_>).cast(),
+    };
+    let mut handle = ptr::null_mut();
+    let start = unsafe {
+        pam_start(
+            SERVICE.as_ptr().cast(),
+            username.as_ptr(),
+            &conv,
+            &mut handle,
+        )
+    };
+    if start != PAM_SUCCESS || handle.is_null() {
+        if !handle.is_null() {
+            unsafe {
+                pam_end(handle, start);
+            }
+        }
+        write_result(&mut stream, 2)?;
+        return Ok(());
+    }
+    let mut status = unsafe { pam_authenticate(handle, PAM_SILENT | PAM_DISALLOW_NULL_AUTHTOK) };
+    if status == PAM_SUCCESS && !same_identity(handle, &username) {
+        status = PAM_AUTH_ERR;
+    }
+    if status == PAM_SUCCESS {
+        status = unsafe { pam_acct_mgmt(handle, PAM_SILENT) };
+    }
+    if status == PAM_SUCCESS && !same_identity(handle, &username) {
+        status = PAM_AUTH_ERR;
+    }
+    let result = if status == PAM_SUCCESS {
+        0
+    } else if status == PAM_CONV_ERR {
+        2
+    } else {
+        1
+    };
+    unsafe {
+        pam_end(handle, status);
+    }
+    write_result(&mut stream, result)
+}
+
+fn dedicated_policy_available() -> bool {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open("/etc/pam.d/clasp-lock")
+        .and_then(|file| file.metadata())
+        .is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0)
+}
+
+fn same_identity(handle: *mut PamHandle, expected: &CStr) -> bool {
+    let mut item = ptr::null();
+    if unsafe { pam_get_item(handle, PAM_USER, &mut item) } != PAM_SUCCESS || item.is_null() {
+        return false;
+    }
+    let bytes = expected.to_bytes();
+    let text = item.cast::<libc::c_char>();
+    unsafe {
+        libc::strnlen(text, bytes.len() + 1) == bytes.len()
+            && std::slice::from_raw_parts(item.cast::<u8>(), bytes.len()) == bytes
+    }
+}
+
+/// Prompt styles exposed to the UI. Secret prompt response contents are bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PromptStyle {
+    Secret = 1,
+    Visible = 2,
+    Info = 3,
+    Error = 4,
+}
+
+/// One bounded worker event. Prompt content is public PAM text; never render
+/// it as markup. Finished status is 0 success, 1 authentication/account denial,
+/// 2 worker/conversation failure.
+pub enum WorkerEvent {
+    Prompt(PromptStyle, Vec<u8>),
+    Finished(u8),
+}
+
+pub fn read_prompt(stream: &mut UnixStream) -> io::Result<WorkerEvent> {
+    let (kind, payload) = read_frame(stream)?;
+    if kind == 5 {
+        if payload.len() != 1 || payload[0] > 2 {
+            return Err(invalid_data("invalid worker result"));
+        }
+        return Ok(WorkerEvent::Finished(payload[0]));
+    }
+    let style = match kind {
+        1 => PromptStyle::Secret,
+        2 => PromptStyle::Visible,
+        3 => PromptStyle::Info,
+        4 => PromptStyle::Error,
+        _ => return Err(invalid_data("unexpected worker frame")),
+    };
+    Ok(WorkerEvent::Prompt(style, payload))
+}
+
+/// Respond to the current prompt. Secret slices must be passed directly from
+/// protected storage and cleared immediately by the caller afterwards.
+pub fn write_response(stream: &mut UnixStream, response: &[u8]) -> io::Result<()> {
+    if response.len() > MAX_FRAME || response.contains(&0) {
+        return Err(invalid_data("invalid response length or NUL"));
+    }
+    write_frame(stream, 0x80, response)
+}
+
+/// Acknowledge an information or error message with an empty frame.
+pub fn acknowledge_message(stream: &mut UnixStream) -> io::Result<()> {
+    write_frame(stream, 0x81, &[])
+}
+
+struct Conversation<'a> {
+    stream: &'a mut UnixStream,
+    prompts: usize,
+}
+
+unsafe extern "C" fn conversation(
+    count: i32,
+    messages: *mut *const PamMessage,
+    responses: *mut *mut PamResponse,
+    data: *mut libc::c_void,
+) -> i32 {
+    if count <= 0
+        || count as usize > MAX_PROMPTS
+        || messages.is_null()
+        || responses.is_null()
+        || data.is_null()
+    {
+        return PAM_CONV_ERR;
+    }
+    unsafe {
+        *responses = ptr::null_mut();
+    }
+    let ctx = unsafe { &mut *(data.cast::<Conversation<'_>>()) };
+    ctx.prompts = ctx.prompts.saturating_add(count as usize);
+    if ctx.prompts > MAX_PROMPTS {
+        return PAM_CONV_ERR;
+    }
+    let mut out = Vec::<PamResponse>::new();
+    if out.try_reserve(count as usize).is_err() {
+        return PAM_CONV_ERR;
+    }
+    for index in 0..count as usize {
+        let msg = unsafe { *messages.add(index) };
+        if msg.is_null() {
+            wipe_responses(&mut out);
+            return PAM_CONV_ERR;
+        }
+        let message = unsafe { (*msg).msg };
+        let text_len = if message.is_null() {
+            0
+        } else {
+            unsafe { libc::strnlen(message, MAX_FRAME + 1) }
+        };
+        if text_len > MAX_FRAME {
+            wipe_responses(&mut out);
+            return PAM_CONV_ERR;
+        }
+        let text = if text_len == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(message.cast::<u8>(), text_len) }
+        };
+        let (kind, answer) = match unsafe { (*msg).msg_style } {
+            PROMPT_OFF | PROMPT_ON => {
+                let kind = if unsafe { (*msg).msg_style } == PROMPT_OFF {
+                    1
+                } else {
+                    2
+                };
+                if write_frame(ctx.stream, kind, text).is_err() {
+                    wipe_responses(&mut out);
+                    return PAM_CONV_ERR;
+                }
+                let (reply_kind, length) = match read_header(ctx.stream) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        wipe_responses(&mut out);
+                        return PAM_CONV_ERR;
+                    }
+                };
+                if reply_kind != 0x80 {
+                    wipe_responses(&mut out);
+                    return PAM_CONV_ERR;
+                }
+                let mut bytes = match crate::secret::SecretBuffer::new(MAX_FRAME) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        wipe_responses(&mut out);
+                        return PAM_CONV_ERR;
+                    }
+                };
+                if bytes.read_exact_from(ctx.stream, length).is_err()
+                    || bytes.as_bytes().contains(&0)
+                {
+                    wipe_responses(&mut out);
+                    return PAM_CONV_ERR;
+                }
+                (kind, Some(bytes))
+            }
+            TEXT_INFO | ERROR_MSG => {
+                let kind = if unsafe { (*msg).msg_style } == TEXT_INFO {
+                    3
+                } else {
+                    4
+                };
+                if write_frame(ctx.stream, kind, text).is_err() {
+                    wipe_responses(&mut out);
+                    return PAM_CONV_ERR;
+                }
+                // Every message is acknowledged so repeated/info-only exchanges
+                // have bounded framing and cancellation semantics.
+                match read_header(ctx.stream) {
+                    Ok((0x81, 0)) => (),
+                    _ => {
+                        wipe_responses(&mut out);
+                        return PAM_CONV_ERR;
+                    }
+                }
+                (kind, None)
+            }
+            _ => {
+                wipe_responses(&mut out);
+                return PAM_CONV_ERR;
+            }
+        };
+        let _ = kind;
+        let response = match answer {
+            None => PamResponse {
+                resp: ptr::null_mut(),
+                resp_retcode: 0,
+            },
+            Some(bytes) => {
+                let secret = bytes.as_bytes();
+                let mem = unsafe { libc::malloc(secret.len() + 1) }.cast::<u8>();
+                if mem.is_null() {
+                    wipe_responses(&mut out);
+                    return PAM_CONV_ERR;
+                }
+                unsafe {
+                    ptr::copy_nonoverlapping(secret.as_ptr(), mem, secret.len());
+                    *mem.add(secret.len()) = 0;
+                }
+                PamResponse {
+                    resp: mem.cast(),
+                    resp_retcode: 0,
+                }
+            }
+        };
+        out.push(response);
+    }
+    let raw = unsafe { libc::calloc(out.len(), std::mem::size_of::<PamResponse>()) }
+        .cast::<PamResponse>();
+    if raw.is_null() {
+        wipe_responses(&mut out);
+        return PAM_CONV_ERR;
+    }
+    // PAM's conversation ABI transfers these malloc allocations to libpam.
+    // We cannot reliably wipe them after this point: PAM modules may retain or
+    // free them internally. The worker exits after pam_end to bound lifetime.
+    unsafe {
+        ptr::copy_nonoverlapping(out.as_ptr(), raw, out.len());
+        *responses = raw;
+    }
+    PAM_SUCCESS
+}
+
+fn current_username(uid: libc::uid_t) -> io::Result<CString> {
+    let mut storage = vec![0u8; 16 * 1024];
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found = ptr::null_mut();
+    let rc = unsafe {
+        libc::getpwuid_r(
+            uid,
+            &mut entry,
+            storage.as_mut_ptr().cast(),
+            storage.len(),
+            &mut found,
+        )
+    };
+    if rc != 0 || found.is_null() || entry.pw_name.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "cannot resolve current UID",
+        ));
+    }
+    let name = unsafe { CStr::from_ptr(entry.pw_name) }.to_bytes();
+    CString::new(name)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid account name"))
+}
+
+fn write_result(stream: &mut UnixStream, result: u8) -> io::Result<()> {
+    write_frame(stream, 5, &[result])
+}
+fn write_frame(stream: &mut UnixStream, kind: u8, body: &[u8]) -> io::Result<()> {
+    if body.len() > MAX_FRAME {
+        return Err(invalid_data("frame too large"));
+    }
+    stream.write_all(&[kind])?;
+    stream.write_all(&(body.len() as u32).to_be_bytes())?;
+    stream.write_all(body)
+}
+fn read_header(stream: &mut UnixStream) -> io::Result<(u8, usize)> {
+    let mut head = [0u8; 5];
+    stream.read_exact(&mut head)?;
+    let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
+    if len > MAX_FRAME {
+        return Err(invalid_data("frame too large"));
+    }
+    Ok((head[0], len))
+}
+fn read_frame(stream: &mut UnixStream) -> io::Result<(u8, Vec<u8>)> {
+    let (kind, len) = read_header(stream)?;
+    let mut body = vec![0; len];
+    stream.read_exact(&mut body)?;
+    Ok((kind, body))
+}
+fn invalid_data(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+fn wipe_responses(responses: &mut [PamResponse]) {
+    for response in responses {
+        if !response.resp.is_null() {
+            unsafe {
+                let len = libc::strnlen(response.resp, MAX_FRAME + 1).min(MAX_FRAME);
+                for i in 0..=len {
+                    ptr::write_volatile(response.resp.cast::<u8>().add(i), 0);
+                }
+                libc::free(response.resp.cast());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    fn allow_throwaway_container_pam() {
+        assert_eq!(
+            std::env::var("CLASP_CONTAINER_PAM_TEST").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(unsafe { libc::getuid() }, unsafe { libc::geteuid() });
+        assert_eq!(
+            current_username(unsafe { libc::getuid() })
+                .unwrap()
+                .as_bytes(),
+            b"clasp-test"
+        );
+    }
+
+    fn run_throwaway_pam(response: &'static [u8]) -> u8 {
+        let (mut parent, child) = UnixStream::pair().unwrap();
+        let worker = thread::spawn(move || serve_worker(child).unwrap());
+        loop {
+            match read_prompt(&mut parent).unwrap() {
+                WorkerEvent::Prompt(PromptStyle::Secret | PromptStyle::Visible, _) => {
+                    write_response(&mut parent, response).unwrap()
+                }
+                WorkerEvent::Prompt(PromptStyle::Info | PromptStyle::Error, _) => {
+                    acknowledge_message(&mut parent).unwrap()
+                }
+                WorkerEvent::Finished(result) => {
+                    worker.join().unwrap();
+                    return result;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_prompts_and_info_ack_round_trip() {
+        let (mut ui, mut worker) = UnixStream::pair().unwrap();
+        let join = thread::spawn(move || {
+            write_frame(&mut worker, 1, b"Password:").unwrap();
+            let (kind, first) = read_frame(&mut worker).unwrap();
+            assert_eq!(kind, 0x80);
+            assert_eq!(first, b"first-response");
+            write_frame(&mut worker, 3, b"Insert token:").unwrap();
+            assert_eq!(read_frame(&mut worker).unwrap(), (0x81, Vec::new()));
+            write_frame(&mut worker, 1, b"Token:").unwrap();
+            let (kind, second) = read_frame(&mut worker).unwrap();
+            assert_eq!(kind, 0x80);
+            assert_eq!(second, b"second-response");
+            write_result(&mut worker, 0).unwrap();
+        });
+
+        assert!(
+            matches!(read_prompt(&mut ui).unwrap(), WorkerEvent::Prompt(PromptStyle::Secret, text) if text == b"Password:")
+        );
+        write_response(&mut ui, b"first-response").unwrap();
+        assert!(
+            matches!(read_prompt(&mut ui).unwrap(), WorkerEvent::Prompt(PromptStyle::Info, text) if text == b"Insert token:")
+        );
+        acknowledge_message(&mut ui).unwrap();
+        assert!(
+            matches!(read_prompt(&mut ui).unwrap(), WorkerEvent::Prompt(PromptStyle::Secret, text) if text == b"Token:")
+        );
+        write_response(&mut ui, b"second-response").unwrap();
+        assert!(matches!(
+            read_prompt(&mut ui).unwrap(),
+            WorkerEvent::Finished(0)
+        ));
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn disconnected_parent_cancels_pending_response() {
+        let (ui, mut worker) = UnixStream::pair().unwrap();
+        drop(ui);
+        assert!(read_header(&mut worker).is_err());
+    }
+
+    /// Run inside the private CI container with its throwaway clasp-test account
+    /// and only after installing the fixture `clasp-lock` service policy.
+    #[test]
+    #[ignore = "requires a private container PAM policy and throwaway account"]
+    fn real_pam_correct_and_incorrect_password() {
+        allow_throwaway_container_pam();
+        assert_eq!(run_throwaway_pam(b"clasp-test-only"), 0);
+        assert_eq!(run_throwaway_pam(b"wrong-throwaway-password"), 1);
+    }
+
+    /// The private fixture PAM module issues secret, visible, info and error
+    /// messages before success; no host PAM policy or account is consulted.
+    #[test]
+    #[ignore = "requires the private multi-prompt PAM fixture module"]
+    fn real_pam_multiple_prompts() {
+        allow_throwaway_container_pam();
+        assert_eq!(run_throwaway_pam(b"clasp-test-only"), 0);
+    }
+
+    #[test]
+    #[ignore = "requires the private PAM identity-change fixture"]
+    fn real_pam_identity_change_is_denied() {
+        allow_throwaway_container_pam();
+        assert_eq!(run_throwaway_pam(b"clasp-test-only"), 1);
+    }
+
+    #[test]
+    #[ignore = "requires the dedicated service to be absent in the test container"]
+    fn real_pam_missing_policy_is_refused() {
+        allow_throwaway_container_pam();
+        assert_eq!(run_throwaway_pam(b"clasp-test-only"), 2);
+    }
+}

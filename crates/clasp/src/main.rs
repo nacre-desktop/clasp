@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-3.0-only
+mod appearance;
+mod auth;
+mod keyboard;
+mod lock;
+mod pam;
+mod power;
+mod secret;
+mod view;
+
+use std::{
+    io::{self, Read},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{net::UnixStream, process::CommandExt},
+    },
+    path::PathBuf,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+fn ui_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ui")
+}
+
+fn protect_process() -> io::Result<()> {
+    if unsafe { libc::getuid() != libc::geteuid() || libc::getgid() != libc::getegid() } {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "privileged execution refused",
+        ));
+    }
+    let limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } != 0
+        || unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn main() {
+    // Do not print arbitrary errors: PAM, key, source and asset payloads never
+    // become diagnostic strings on the authentication path.
+    if run().is_err() {
+        eprintln!("clasp: operation failed");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    protect_process()?;
+    std::panic::set_hook(Box::new(|_| {
+        eprintln!("clasp: internal failure; authentication cancelled")
+    }));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--pam-worker"] {
+        if unsafe { libc::fcntl(3, libc::F_GETFD) } < 0 {
+            return Err("missing worker descriptor".into());
+        }
+        // Descriptor 3 is inherited only by the exact child launched by Attempt.
+        return Ok(pam::serve_worker(unsafe { UnixStream::from_raw_fd(3) })?);
+    }
+    if args == ["--check"] {
+        return check();
+    }
+    if args.is_empty() || args == ["--help"] {
+        println!(
+            "clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion]\nclasp --check\nExperimental private-session M0 build. No installation or idle integration."
+        );
+        return Ok(());
+    }
+    if args[0] != "lock" {
+        return Err("expected lock".into());
+    }
+    let mut options = lock::Options {
+        wallpaper: None,
+        palette: None,
+        scale: 1.,
+        reduced_motion: false,
+        ready: None,
+    };
+    let mut wait = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--wait-ready" => wait = true,
+            "--reduced-motion" => options.reduced_motion = true,
+            "--wallpaper" | "--palette" | "--scale" => {
+                i += 1;
+                let value = args.get(i).ok_or("missing option value")?;
+                match args[i - 1].as_str() {
+                    "--wallpaper" => options.wallpaper = Some(value.into()),
+                    "--palette" => options.palette = Some(value.into()),
+                    _ => {
+                        options.scale = value.parse()?;
+                        if !options.scale.is_finite() || !(1.0..=1.5).contains(&options.scale) {
+                            return Err("scale outside 1..1.5".into());
+                        }
+                    }
+                }
+            }
+            "--ready-fd" => {
+                if options.ready.is_some() {
+                    return Err("duplicate ready descriptor".into());
+                }
+                i += 1;
+                if args.get(i).map(String::as_str) != Some("3") {
+                    return Err("invalid ready descriptor".into());
+                }
+                if unsafe { libc::fcntl(3, libc::F_GETFD) } < 0 {
+                    return Err("missing ready descriptor".into());
+                }
+                options.ready = Some(unsafe { UnixStream::from_raw_fd(3) });
+            }
+            _ => return Err("unknown option".into()),
+        }
+        i += 1;
+    }
+    if wait {
+        if options.ready.is_some() {
+            return Err("conflicting readiness modes".into());
+        }
+        return wait_ready(args);
+    }
+    lock::run(options)
+}
+
+fn wait_ready(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut caller, owner) = UnixStream::pair()?;
+    caller.set_read_timeout(Some(Duration::from_secs(15)))?;
+    let fd = owner.as_raw_fd();
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .args(args.into_iter().filter(|a| a != "--wait-ready"))
+        .args(["--ready-fd", "3"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() < 0 || libc::dup2(fd, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    drop(owner);
+    let mut ready = [0];
+    if caller.read_exact(&mut ready).is_err() || ready != *b"L" {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("lock was not confirmed".into());
+    }
+    println!("locked");
+    Ok(())
+}
+
+fn check() -> Result<(), Box<dyn std::error::Error>> {
+    use bead_core::Value;
+    use bead_render::{Damage, PixelFormat, RendererKind, ShmTarget};
+    use std::collections::BTreeMap;
+    let mut view = view::View::new(ui_root(), appearance::palette(None))?;
+    let mut renderer = bead_render::renderer(RendererKind::Cpu)?;
+    let mut secret = secret::SecretBuffer::new(64)?;
+    for codepoint in "clasp-boundary-sentinel".chars() {
+        secret.push_codepoint(codepoint as u32);
+    }
+    for (caps, status, scale) in [
+        (false, "", 1.),
+        (false, "Authentication failed. Try again.", 1.),
+        (true, "", 1.5),
+    ] {
+        let mut model = BTreeMap::new();
+        for (key, text) in [
+            ("hour", "10"),
+            ("minute", "42"),
+            ("period", "PM"),
+            ("date", "WEDNESDAY · 11 NOV"),
+            ("prompt", "Password"),
+            ("status", status),
+            ("layout", "English (US)"),
+        ] {
+            model.insert(key.into(), Value::Text(text.into()));
+        }
+        model.insert("caps".into(), Value::Bool(caps));
+        model.insert("active".into(), Value::Bool(true));
+        model.insert("focus".into(), Value::Number(0.));
+        model.insert("scale".into(), Value::Number(scale));
+        model.insert("can_restart".into(), Value::Bool(true));
+        model.insert("can_power".into(), Value::Bool(true));
+        model.insert(
+            "bullets".into(),
+            Value::Number(secret.as_bytes().len() as f64),
+        );
+        let scene = view.render(1280, 960, model)?;
+        for expected in ["10", "42", "PM", "WEDNESDAY · 11 NOV"] {
+            if !scene
+                .primitives
+                .iter()
+                .any(|p| matches!(p,bead_render::Primitive::Text{text,..} if text==expected))
+            {
+                return Err("required auth content was not rendered".into());
+            }
+        }
+        renderer.prepare(&scene, 1.)?;
+        let mut pixels = vec![0; 1280 * 960 * 4];
+        renderer.render(
+            &scene,
+            ShmTarget {
+                bytes: &mut pixels,
+                width: 1280,
+                height: 960,
+                scale: 1.,
+                format: PixelFormat::Rgba,
+            },
+            Damage::full(1280, 960),
+        )?;
+        if view.state_summary().contains("clasp-boundary-sentinel") {
+            return Err("secret boundary violated".into());
+        }
+    }
+    secret.clear();
+    println!("CLASP_CHECK_OK states=idle,error,caps scale=1,1.5 secret_stores=absent backend=cpu");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn headless_auth_states_render_without_secret_stores() {
+        super::check().unwrap();
+    }
+}
