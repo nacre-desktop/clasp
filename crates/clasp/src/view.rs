@@ -95,9 +95,10 @@ impl View {
         session.restore_on_start(model);
         session.set_viewport(size.0, size.1);
         let mut scene = session.reload()?;
-        if script == "greeter.luau"
-            && let Some(updated) = session.set_runtime_palette(palette)?
-        {
+        // Both views resolve palette roles from the runtime appearance snapshot.
+        // The bundled file provides the shared default role set; applying the
+        // supplied palette here keeps the lock and greeter on the same path.
+        if let Some(updated) = session.set_runtime_palette(palette)? {
             scene = updated;
         }
         session.check_sources()?;
@@ -356,6 +357,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn supplied_runtime_palette_reaches_lock_clock_text() {
+        let mut palette = crate::appearance::palette(None);
+        let expected = [0x66, 0x93, 0xb0, 0xff];
+        palette.0.insert("primary".into(), expected);
+        let mut view = View::new(crate::ui_root(), palette).unwrap();
+
+        let scene = view.render(1280, 960, default_model()).unwrap();
+        let clock_color = scene.primitives.iter().find_map(|primitive| match primitive {
+            bead_render::Primitive::Text { text, color, .. } if text == "12" => Some(*color),
+            _ => None,
+        });
+        assert_eq!(clock_color, Some(expected));
+    }
+
+    #[test]
+    fn plain_password_prompt_uses_placeholder_and_other_prompts_remain_visible() {
+        let mut view = View::new(crate::ui_root(), crate::appearance::palette(None)).unwrap();
+        let mut model = default_model();
+        model.insert("prompt".into(), Value::Text(" Password: ".into()));
+        let scene = view.render(1280, 960, model.clone()).unwrap();
+        assert!(scene.primitives.iter().any(|primitive| matches!(
+            primitive,
+            bead_render::Primitive::Text { text, .. } if text == "Enter your password  →"
+        )));
+
+        model.insert("prompt".into(), Value::Text("One-time code:".into()));
+        let scene = view.render(1280, 960, model).unwrap();
+        assert!(scene.primitives.iter().any(|primitive| matches!(
+            primitive,
+            bead_render::Primitive::Text { text, .. } if text == "One-time code:"
+        )));
+    }
+
+    #[test]
     fn no_editable_nodes_and_pearl_stays_fixed_on_error_and_caps() {
         let mut view = View::new(crate::ui_root(), crate::appearance::palette(None)).unwrap();
         let mut model = default_model();
@@ -367,7 +402,8 @@ mod tests {
             .session
             .paint_bounds(pearl)
             .expect("password pearl must be drawn");
-        assert!(before.w > 200. && before.h >= 60.);
+        assert!((230. ..260.).contains(&before.w));
+        assert!((40. ..48.).contains(&before.h));
         assert!(before.y >= 0. && before.y + before.h <= 960.);
         assert!(
             view.session

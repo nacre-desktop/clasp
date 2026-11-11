@@ -33,14 +33,15 @@ local root = {
 table.insert(root, clock)
 
 if active then
-    local field_text = bullets > 0 and string.rep("•", bullets) or prompt
+    local normalized_prompt = string.gsub(prompt, "^%s*(.-)%s*$", "%1")
+    local plain_password_prompt = normalized_prompt == "Password:" or normalized_prompt == "Password"
+    local field_text = bullets > 0 and string.rep("•", bullets)
+        or (plain_password_prompt and "Enter your password  →" or prompt)
     local controls = {
         id = "auth-controls",
-        width = compact and "100%" or math.min(g.pearl_width * 1.25 * scale, 620),
+        width = compact and "100%" or math.min(g.pearl_width * scale, 620),
         align = "center",
         gap = spacing.sm * scale,
-        fill = "surface",
-        radius = g.panel_radius * scale,
         padding = spacing.md * scale,
     }
     table.insert(controls, ui.Text {
@@ -59,15 +60,16 @@ if active then
         width = "100%",
         height = g.pearl_height * scale,
         padding = spacing.md * scale,
-        radius = t.radii.full,
+        radius = g.panel_radius * scale,
         family = t.family,
         font_size = s.body * scale,
-        fill = "surfaceContainerHigh",
+        fill = "surfaceContainer",
         color = bullets > 0 and "onSurface" or "onSurfaceVariant",
+        text_align = "center",
         selected = focus == 0,
-        selected_fill = "surfaceContainerHighest",
+        selected_fill = "surfaceContainer",
         border_color = focus == 0 and "primary" or "outlineVariant",
-        border_width = focus == 0 and 2 or 1,
+        border_width = 1,
         aria_label = "Password entry; secret text is never displayed",
         on_activate = ui.action("submit"),
     })
@@ -88,19 +90,41 @@ if active then
         align = "center",
         justify = "space-between",
         gap = spacing.sm * scale,
-        ui.Text {
-            id = "mode",
-            text = string.lower(mode),
+        ui.Row {
+            id = "mode-icons",
             width = g.mode_width * scale,
-            height = s.body * scale * 1.5,
-            family = t.family,
-            font_size = s.body * scale,
-            color = "primary",
+            height = t.geometry.action_height * scale,
+            align = "center",
+            justify = "center",
+            gap = spacing.sm * scale,
+            ui.Text {
+                id = "mode",
+                text = string.lower(mode),
+                width = s.body * scale * 2,
+                height = s.body * scale * 1.5,
+                family = t.symbol_family,
+                font_size = s.body * scale,
+                color = "primary",
+                text_align = "center",
+            },
+            ui.Text {
+                id = "lock-icon",
+                text = "lock",
+                width = s.body * scale * 2,
+                height = s.body * scale * 1.5,
+                family = t.symbol_family,
+                font_size = s.body * scale,
+                color = "primary",
+                text_align = "center",
+            },
         },
         kit.Button {
             id = "layout-toggle",
             text = layout .. "  ·  F12",
+            width = g.mode_width * scale,
             height = t.geometry.action_height * scale,
+            family = t.family,
+            font_size = s.status * scale,
             selected = focus == 1,
             selected_fill = "primaryContainer",
             aria_label = "Keyboard layout " .. layout .. ". Press F12 to switch.",
