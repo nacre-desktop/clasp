@@ -23,6 +23,10 @@ pub struct SecretBuffer {
     mapped: usize,
 }
 
+// Exclusive ownership may move to an IPC worker. No aliases or shared access
+// are created; the mapping remains protected until Drop on its owning thread.
+unsafe impl Send for SecretBuffer {}
+
 impl SecretBuffer {
     pub fn new(capacity: usize) -> io::Result<Self> {
         if capacity == 0 || capacity > MAX_SECRET_BYTES {

@@ -1,0 +1,19 @@
+{
+  "formatVersion": 1,
+  "mode": "dark",
+  "colours": {
+    "background": "101318",
+    "surface": "101318",
+    "surfaceContainer": "191d24",
+    "surfaceContainerHigh": "20252d",
+    "surfaceContainerHighest": "272d36",
+    "primary": "9ab8d8",
+    "onPrimary": "101318",
+    "onSurface": "e5e8ee",
+    "onSurfaceVariant": "b4bac5",
+    "outline": "818999",
+    "outlineVariant": "454c58",
+    "error": "ffb4ab",
+    "primaryContainer": "34465d"
+  }
+}

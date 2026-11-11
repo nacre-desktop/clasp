@@ -24,6 +24,12 @@ const INPUTS: &[(&str, ModelType)] = &[
     ("scale", ModelType::Number),
     ("can_restart", ModelType::Bool),
     ("can_power", ModelType::Bool),
+    ("greeter", ModelType::Bool),
+    ("username", ModelType::Text),
+    ("visible_text", ModelType::Text),
+    ("session_name", ModelType::Text),
+    ("session_list", ModelType::Text),
+    ("picker", ModelType::Bool),
 ];
 
 #[derive(Clone, Copy)]
@@ -39,10 +45,33 @@ pub struct View {
     session: Session,
     scene: Scene,
     viewport: (u32, u32),
+    greeter: bool,
 }
 
 impl View {
     pub fn new(root: PathBuf, palette: Palette) -> Result<Self, Box<dyn Error>> {
+        Self::create(root, palette, "main.luau", default_model(), false)
+    }
+
+    pub fn greeter(root: PathBuf, palette: Palette) -> Result<Self, Box<dyn Error>> {
+        let mut model = default_model();
+        model.insert("greeter".into(), Value::Bool(true));
+        model.insert("username".into(), Value::Text(String::new()));
+        model.insert("visible_text".into(), Value::Text(String::new()));
+        model.insert("session_name".into(), Value::Text("Wayland session".into()));
+        model.insert("session_list".into(), Value::Text(String::new()));
+        model.insert("picker".into(), Value::Bool(false));
+        model.insert("focus".into(), Value::Number(4.));
+        Self::create(root, palette, "greeter.luau", model, true)
+    }
+
+    fn create(
+        root: PathBuf,
+        palette: Palette,
+        script: &str,
+        model: BTreeMap<String, Value>,
+        greeter: bool,
+    ) -> Result<Self, Box<dyn Error>> {
         bead_ui::plugins::configure(
             &root,
             bead_ui::plugins::Config {
@@ -54,20 +83,30 @@ impl View {
         let size = (1200, 800);
         let mut session = Session::new(
             root.clone(),
-            Path::new("main.luau").to_path_buf(),
-            root.join("../assets/palette.json"),
-            palette,
+            Path::new(script).to_path_buf(),
+            root.join(if greeter {
+                "../assets/palette-neutral.json"
+            } else {
+                "../assets/palette.json"
+            }),
+            palette.clone(),
             blank(size.0, size.1),
         );
-        session.restore_on_start(default_model());
+        session.restore_on_start(model);
         session.set_viewport(size.0, size.1);
-        let scene = session.reload()?;
+        let mut scene = session.reload()?;
+        if script == "greeter.luau"
+            && let Some(updated) = session.set_runtime_palette(palette)?
+        {
+            scene = updated;
+        }
         session.check_sources()?;
         session.commit(scene.clone());
         Ok(Self {
             session,
             scene,
             viewport: size,
+            greeter,
         })
     }
 
@@ -80,7 +119,7 @@ impl View {
         if width == 0 || height == 0 || width > 16384 || height > 16384 {
             return Err("invalid auth-view dimensions".into());
         }
-        let model = checked_model(model)?;
+        let model = checked_model(model, self.greeter)?;
         if self.viewport != (width, height) && self.session.set_viewport(width, height) {
             if let Some(scene) = self.session.relayout()? {
                 self.session.check_sources()?;
@@ -120,6 +159,123 @@ pub fn blank(width: u32, height: u32) -> Scene {
     }
 }
 
+/// Headless CPU coverage for the non-editable greeter presentation boundary.
+pub fn check_greeter() -> Result<(), Box<dyn Error>> {
+    use bead_render::{Damage, PixelFormat, RendererKind, ShmTarget};
+    let mut view = View::greeter(crate::ui_root(), crate::appearance::greeter().0)?;
+    let mut renderer = bead_render::renderer(RendererKind::Cpu)?;
+    let mut secret = crate::secret::SecretBuffer::new(64)?;
+    for ch in "protected-secret-sentinel".chars() {
+        secret.push_codepoint(ch as u32);
+    }
+    let mask = "•".repeat(secret.as_bytes().len());
+    let states = [
+        ("username", "Username", "", "", "", false),
+        ("secret prompt", "alice", "", "Password:", "", false),
+        (
+            "error",
+            "alice",
+            "",
+            "Password:",
+            "Authentication failed",
+            false,
+        ),
+        (
+            "session picker",
+            "alice",
+            "",
+            "Password:",
+            "Wayland session\nUnsupported session: missing executable",
+            true,
+        ),
+    ];
+    for (name, username, visible_text, prompt, status, picker) in states {
+        let model = BTreeMap::from([
+            ("username".into(), Value::Text(username.into())),
+            ("visible_text".into(), Value::Text(visible_text.into())),
+            (
+                "bullets".into(),
+                Value::Number(if name == "secret prompt" {
+                    secret.as_bytes().len() as f64
+                } else {
+                    0.
+                }),
+            ),
+            ("prompt".into(), Value::Text(prompt.into())),
+            ("status".into(), Value::Text(status.into())),
+            ("session_name".into(), Value::Text("Wayland session".into())),
+            (
+                "session_list".into(),
+                Value::Text("Wayland session\nUnsupported session: missing executable".into()),
+            ),
+            ("picker".into(), Value::Bool(picker)),
+            ("focus".into(), Value::Number(if picker { 5. } else { 4. })),
+        ]);
+        let scene = view.render(1280, 960, model)?;
+        let text: Vec<&str> = scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                bead_render::Primitive::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let pearl = if name == "secret prompt" {
+            mask.as_str()
+        } else if visible_text.is_empty() {
+            prompt
+        } else {
+            visible_text
+        };
+        for expected in [
+            username,
+            pearl,
+            status,
+            if picker {
+                "Unsupported session: missing executable"
+            } else {
+                ""
+            },
+        ] {
+            if !expected.is_empty() && !text.iter().any(|line| line.contains(expected)) {
+                return Err(format!("greeter {name} state omitted visible text").into());
+            }
+        }
+        if view.state_summary().contains("protected-secret-sentinel")
+            || text
+                .iter()
+                .any(|line| line.contains("protected-secret-sentinel"))
+        {
+            return Err("greeter secret sentinel entered rendered text".into());
+        }
+        if view
+            .session
+            .view_nodes()
+            .iter()
+            .any(|node| node.input.is_some())
+        {
+            return Err("greeter created a store-backed text input".into());
+        }
+        renderer.prepare(&scene, 1.)?;
+        let mut pixels = vec![0; 1280 * 960 * 4];
+        renderer.render(
+            &scene,
+            ShmTarget {
+                bytes: &mut pixels,
+                width: 1280,
+                height: 960,
+                scale: 1.,
+                format: PixelFormat::Rgba,
+            },
+            Damage::full(1280, 960),
+        )?;
+    }
+    println!(
+        "CLASP_GREETER_CHECK_OK states=username,secret_prompt,error,session_picker backend=cpu inputs=absent"
+    );
+    Ok(())
+}
+
 fn default_model() -> BTreeMap<String, Value> {
     BTreeMap::from([
         ("hour".into(), Value::Text("12".into())),
@@ -140,11 +296,18 @@ fn default_model() -> BTreeMap<String, Value> {
         ("can_restart".into(), Value::Bool(false)),
         ("can_power".into(), Value::Bool(false)),
         ("mode".into(), Value::Text("bedtime".into())),
+        ("greeter".into(), Value::Bool(false)),
+        ("username".into(), Value::Text(String::new())),
+        ("visible_text".into(), Value::Text(String::new())),
+        ("session_name".into(), Value::Text("Wayland session".into())),
+        ("session_list".into(), Value::Text(String::new())),
+        ("picker".into(), Value::Bool(false)),
     ])
 }
 
 fn checked_model(
     model: BTreeMap<String, Value>,
+    greeter: bool,
 ) -> Result<BTreeMap<String, Value>, Box<dyn Error>> {
     for (key, value) in &model {
         let expected = INPUTS
@@ -171,7 +334,9 @@ fn checked_model(
             Value::Number(number) if key == "bullets" && !(0.0..=1024.0).contains(number) => {
                 return Err("invalid bullet count".into());
             }
-            Value::Number(number) if key == "focus" && !(0.0..=3.0).contains(number) => {
+            Value::Number(number)
+                if key == "focus" && !(0.0..=if greeter { 5.0 } else { 3.0 }).contains(number) =>
+            {
                 return Err("invalid focus index".into());
             }
             Value::Number(number) if key == "scale" && !(0.75..=1.5).contains(number) => {
@@ -182,6 +347,7 @@ fn checked_model(
     }
     let mut values = default_model();
     values.extend(model);
+    values.insert("greeter".into(), Value::Bool(greeter));
     Ok(values)
 }
 

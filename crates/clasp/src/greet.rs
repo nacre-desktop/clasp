@@ -1,0 +1,835 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Cage-hosted xdg greeter; greetd alone owns login and session creation.
+use crate::{
+    appearance::{self, Backdrop},
+    greet_ipc::{Client, Event},
+    keyboard::{Key, Keyboard},
+    pam::PromptStyle,
+    secret::SecretBuffer,
+    sessions::{self, Session},
+    view::View,
+};
+use bead_core::Value;
+use bead_render::{Damage, PixelFormat, Renderer, RendererKind, ShmTarget};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState},
+    output::{OutputHandler, OutputState},
+    reexports::{calloop::EventLoop, calloop_wayland_source::WaylandSource},
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{Capability, SeatHandler, SeatState},
+    shell::{
+        WaylandSurface,
+        xdg::{
+            XdgShell,
+            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
+        },
+    },
+    shm::{Shm, ShmHandler, slot::SlotPool},
+};
+use std::{
+    collections::BTreeMap,
+    io,
+    os::unix::net::UnixStream,
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
+};
+use wayland_client::{
+    Connection, QueueHandle, WEnum,
+    globals::registry_queue_init,
+    protocol::{wl_keyboard, wl_output, wl_seat, wl_surface},
+};
+
+type Reply = (Client, io::Result<Outcome>);
+enum Outcome {
+    Auth(Event),
+    Started(bool),
+    Cancelled(bool),
+}
+struct NativeKeyboard;
+struct App {
+    registry: RegistryState,
+    seats: SeatState,
+    outputs: OutputState,
+    shm: Shm,
+    window: Window,
+    pool: SlotPool,
+    renderer: Box<dyn Renderer>,
+    view: View,
+    palette: bead_render::Palette,
+    backdrop: Option<Backdrop>,
+    wallpaper: Option<appearance::Wallpaper>,
+    size: (u32, u32),
+    dirty: bool,
+    pending_frame: bool,
+    exit: bool,
+    close_requested: bool,
+    keyboards: Vec<(wl_seat::WlSeat, wl_keyboard::WlKeyboard)>,
+    keyboard: Option<Keyboard>,
+    input: SecretBuffer,
+    username: String,
+    visible: String,
+    prompt: String,
+    status: String,
+    style: Option<PromptStyle>,
+    focus: u32,
+    picker: bool,
+    sessions: Vec<Session>,
+    selected: usize,
+    launching: bool,
+    client: Option<Client>,
+    pending: Option<Receiver<Reply>>,
+    cancelling: bool,
+    remote_cancel: Option<Receiver<io::Result<()>>>,
+    retry: Instant,
+    auth_started: Option<Instant>,
+    power_caps: Receiver<(bool, bool)>,
+    can_power: (bool, bool),
+    power_result: Option<Receiver<bool>>,
+    confirm: Option<u32>,
+    last_clock: Instant,
+}
+fn connect() -> io::Result<Client> {
+    let path =
+        std::env::var_os("GREETD_SOCK").ok_or_else(|| io::Error::other("missing greetd socket"))?;
+    Client::new(UnixStream::connect(path)?)
+}
+// Run before creating threads or invoking fontconfig/Bead. The greeter has no
+// user configuration, font cache, or appearance lookup in a home directory.
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    if unsafe { libc::getuid() } == 0 {
+        return Err("root greeter refused".into());
+    }
+    for (key, value) in [
+        ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        ("HOME", "/nonexistent"),
+        ("XDG_CONFIG_HOME", "/nonexistent"),
+        ("XDG_CACHE_HOME", "/nonexistent"),
+        ("XDG_DATA_HOME", "/nonexistent"),
+        ("XDG_STATE_HOME", "/nonexistent"),
+        ("XDG_CONFIG_DIRS", "/etc/xdg"),
+        ("XDG_DATA_DIRS", "/usr/local/share:/usr/share"),
+        ("FONTCONFIG_FILE", "/etc/fonts/fonts.conf"),
+        ("FONTCONFIG_PATH", "/etc/fonts"),
+    ] {
+        // main dispatch reaches this before any other application thread exists.
+        unsafe {
+            std::env::set_var(key, value);
+        }
+    }
+    let ui_root = system_ui()?;
+    let client = connect()?;
+    let conn = Connection::connect_to_env()?;
+    let (globals, queue) = registry_queue_init(&conn)?;
+    let qh = queue.handle();
+    let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
+    let compositor = CompositorState::bind(&globals, &qh)?;
+    let shell = XdgShell::bind(&globals, &qh)?;
+    let window = shell.create_window(compositor.create_surface(&qh), WindowDecorations::None, &qh);
+    window.set_title("Clasp login");
+    window.set_app_id("org.nacre.Clasp");
+    window.set_fullscreen(None);
+    window.commit();
+    let shm = Shm::bind(&globals, &qh)?;
+    let (palette, wallpaper) = appearance::greeter();
+    let now = Instant::now();
+    let sessions = sessions::discover();
+    let selected = sessions
+        .iter()
+        .position(|s| s.unsupported.is_none())
+        .unwrap_or(0);
+    let mut app = App {
+        registry: RegistryState::new(&globals),
+        seats: SeatState::new(&globals, &qh),
+        outputs: OutputState::new(&globals, &qh),
+        pool: SlotPool::new(4096, &shm)?,
+        shm,
+        window,
+        renderer: bead_render::renderer(RendererKind::Cpu)?,
+        view: View::greeter(ui_root, palette.clone())?,
+        palette,
+        wallpaper,
+        backdrop: None,
+        size: (0, 0),
+        dirty: true,
+        pending_frame: false,
+        exit: false,
+        close_requested: false,
+        keyboards: vec![],
+        keyboard: None,
+        input: SecretBuffer::new(1024)?,
+        username: String::new(),
+        visible: String::new(),
+        prompt: "Username".into(),
+        status: String::new(),
+        style: None,
+        focus: 4,
+        picker: false,
+        sessions,
+        selected,
+        launching: false,
+        client: Some(client),
+        pending: None,
+        cancelling: false,
+        remote_cancel: None,
+        retry: now,
+        auth_started: None,
+        power_caps: crate::power::capabilities(),
+        can_power: (false, false),
+        power_result: None,
+        confirm: None,
+        last_clock: now,
+    };
+    WaylandSource::new(conn.clone(), queue).insert(event_loop.handle())?;
+    while !app.exit {
+        event_loop.dispatch(Duration::from_millis(16), &mut app)?;
+        app.tick(&qh)?;
+        conn.flush()?;
+    }
+    app.input.clear();
+    Ok(())
+}
+impl App {
+    fn busy(&self) -> bool {
+        self.pending.is_some() || self.cancelling
+    }
+    fn request(&mut self, op: impl FnOnce(&mut Client) -> io::Result<Outcome> + Send + 'static) {
+        if self.busy() {
+            return;
+        }
+        if let Some(mut client) = self.client.take() {
+            let (tx, rx) = mpsc::channel();
+            self.pending = Some(rx);
+            std::thread::spawn(move || {
+                let result = op(&mut client);
+                let _ = tx.send((client, result));
+            });
+        }
+    }
+    fn cancel(&mut self) {
+        self.auth_started = None;
+        self.input.clear();
+        self.visible.clear();
+        self.style = None;
+        self.prompt = "Username".into();
+        self.focus = 4;
+        self.picker = false;
+        self.confirm = None;
+        if let Some(k) = &mut self.keyboard {
+            k.reset();
+        }
+        if self.pending.is_some() && !self.cancelling {
+            // Context is global in greetd. Request cancellation on a second
+            // connection (it can wait for busy PAM); consume the first reply.
+            let (tx, rx) = mpsc::channel();
+            self.remote_cancel = Some(rx);
+            self.cancelling = true;
+            std::thread::spawn(move || {
+                let result = connect().and_then(|mut c| c.cancel_remote());
+                let _ = tx.send(result);
+            });
+        } else if !self.cancelling {
+            self.request(|c| Ok(Outcome::Cancelled(c.cancel().is_ok())));
+            self.cancelling = true;
+        }
+        self.dirty = true;
+    }
+    fn failure(&mut self) {
+        self.launching = false;
+        self.cancel();
+        self.retry = Instant::now() + Duration::from_secs(1);
+        self.status = "Login failed. Check your details and try again.".into();
+    }
+    fn key(&mut self, key: Key) {
+        // start_session commits the handoff; greetd cannot cancel a scheduled
+        // session. Consume its reply before allowing any further login action.
+        if self.launching {
+            return;
+        }
+        match key {
+            Key::Escape => {
+                self.cancel();
+                self.status.clear();
+            }
+            Key::Tab(reverse) if self.picker => {
+                if !self.sessions.is_empty() {
+                    self.selected = (self.selected
+                        + self.sessions.len()
+                        + if reverse { self.sessions.len() - 1 } else { 1 })
+                        % self.sessions.len();
+                }
+            }
+            Key::Tab(reverse) => {
+                self.input.clear();
+                self.visible.clear();
+                self.confirm = None;
+                loop {
+                    self.focus = (self.focus + if reverse { 5 } else { 1 }) % 6;
+                    if (self.focus != 2 || self.can_power.0)
+                        && (self.focus != 3 || self.can_power.1)
+                        && (self.focus != 0 || self.style.is_some())
+                    {
+                        break;
+                    }
+                }
+            }
+            Key::Layout => {
+                self.input.clear();
+                self.visible.clear();
+                if let Some(k) = &mut self.keyboard {
+                    k.switch_layout();
+                }
+            }
+            Key::Enter if self.picker => {
+                self.picker = false;
+                self.focus = 5;
+                self.status = self
+                    .sessions
+                    .get(self.selected)
+                    .and_then(|s| s.unsupported.clone())
+                    .unwrap_or_default();
+            }
+            Key::Enter if self.focus == 5 => {
+                self.cancel();
+                self.picker = true;
+                self.focus = 5;
+            }
+            Key::Enter if self.focus == 1 => {
+                self.input.clear();
+                self.visible.clear();
+                if let Some(k) = &mut self.keyboard {
+                    k.switch_layout();
+                }
+            }
+            Key::Enter if self.focus == 2 || self.focus == 3 => {
+                self.input.clear();
+                if self.confirm == Some(self.focus) {
+                    self.power_result = Some(crate::power::request(self.focus == 2));
+                    self.confirm = None;
+                } else {
+                    self.confirm = Some(self.focus);
+                    self.status = "Enter confirms power action · Escape cancels".into();
+                }
+            }
+            Key::Backspace if !self.busy() => {
+                if self.focus == 4 {
+                    if self.style.is_some() {
+                        self.cancel();
+                    }
+                    self.username.pop();
+                } else if self.focus == 0 {
+                    self.input.backspace();
+                    if self.style == Some(PromptStyle::Visible) {
+                        self.visible.pop();
+                    }
+                }
+            }
+            Key::Character(codepoint) if !self.busy() => {
+                if self.focus == 4 {
+                    if self.style.is_some() {
+                        self.cancel();
+                    }
+                    if self.username.len() < 128
+                        && let Some(ch) = char::from_u32(codepoint)
+                    {
+                        self.username.push(ch);
+                    }
+                } else if self.focus == 0
+                    && matches!(self.style, Some(PromptStyle::Secret | PromptStyle::Visible))
+                    && (self.style != Some(PromptStyle::Visible) || self.visible.len() < 508)
+                    && self.input.push_codepoint(codepoint)
+                    && self.style == Some(PromptStyle::Visible)
+                    && let Some(ch) = char::from_u32(codepoint)
+                {
+                    self.visible.push(ch);
+                }
+            }
+            Key::Enter if !self.busy() && Instant::now() >= self.retry => {
+                if self.focus == 4 && !self.username.is_empty() {
+                    if self
+                        .sessions
+                        .get(self.selected)
+                        .is_none_or(|s| s.unsupported.is_some())
+                    {
+                        self.status = "Choose a supported session first".into();
+                    } else {
+                        let username = self.username.clone();
+                        self.auth_started = Some(Instant::now());
+                        self.status = "Authenticating…".into();
+                        self.request(move |c| c.create(&username).map(Outcome::Auth));
+                    }
+                } else if self.focus == 0 {
+                    match self.style {
+                        Some(PromptStyle::Info | PromptStyle::Error) => {
+                            self.request(|c| c.acknowledge().map(Outcome::Auth))
+                        }
+                        Some(PromptStyle::Secret | PromptStyle::Visible) => {
+                            if let Ok(replacement) = SecretBuffer::new(1024) {
+                                let mut input = std::mem::replace(&mut self.input, replacement);
+                                self.visible.clear();
+                                self.request(move |c| c.respond(&mut input).map(Outcome::Auth));
+                            } else {
+                                self.failure();
+                            }
+                        }
+                        _ => (),
+                    }
+                }
+            }
+            _ => (),
+        }
+        self.dirty = true;
+    }
+    fn tick(&mut self, qh: &QueueHandle<Self>) -> Result<(), Box<dyn std::error::Error>> {
+        if !self.launching
+            && self
+                .auth_started
+                .is_some_and(|t| t.elapsed() > Duration::from_secs(120))
+        {
+            self.cancel();
+            self.status = "Login timed out. Try again.".into();
+        }
+        if let Some(result) = self.remote_cancel.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.remote_cancel = None;
+            if result.is_err() {
+                return Err("greetd cancellation failed".into());
+            }
+        }
+        if let Some((client, result)) = self.pending.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.pending = None;
+            self.client = Some(client);
+            if matches!(&result, Ok(Outcome::Cancelled(false))) {
+                return Err("greetd cancellation failed".into());
+            }
+            if !self.cancelling {
+                match result {
+                    Ok(Outcome::Auth(Event::Prompt(style, text))) => {
+                        self.input.clear();
+                        self.visible.clear();
+                        self.style = Some(style);
+                        self.focus = 0;
+                        self.prompt = display(&text, 160);
+                        self.status = if matches!(style, PromptStyle::Info | PromptStyle::Error) {
+                            "Enter to acknowledge".into()
+                        } else {
+                            String::new()
+                        };
+                    }
+                    Ok(Outcome::Auth(Event::Authenticated)) => {
+                        self.input.clear();
+                        self.style = None;
+                        // Re-read administrator entries immediately before launch.
+                        let fresh = sessions::discover();
+                        if let Some(old) = self.sessions.get(self.selected) {
+                            if let Some(session) = fresh.into_iter().find(|s| {
+                                s.name == old.name
+                                    && s.command == old.command
+                                    && s.env == old.env
+                                    && s.unsupported.is_none()
+                            }) {
+                                self.launching = true;
+                                self.status = "Starting session…".into();
+                                self.request(move |c| {
+                                    c.start(&session.command, &session.env)
+                                        .map(Outcome::Started)
+                                });
+                            } else {
+                                self.failure();
+                            }
+                        } else {
+                            self.failure();
+                        }
+                    }
+                    Ok(Outcome::Started(true)) => {
+                        self.input.clear();
+                        self.exit = true;
+                    }
+                    Ok(Outcome::Cancelled(true)) => (),
+                    _ => self.failure(),
+                }
+            }
+            self.dirty = true;
+        }
+        if self.cancelling && self.pending.is_none() && self.remote_cancel.is_none() {
+            self.cancelling = false;
+        }
+        if self.close_requested && !self.busy() {
+            self.exit = true;
+        }
+        if let Ok(caps) = self.power_caps.try_recv() {
+            self.can_power = caps;
+            self.dirty = true;
+        }
+        if let Some(result) = self.power_result.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.power_result = None;
+            self.status = if result {
+                "Power action requested"
+            } else {
+                "Power action denied"
+            }
+            .into();
+            self.dirty = true;
+        }
+        if self.last_clock.elapsed() >= Duration::from_secs(1) {
+            self.last_clock = Instant::now();
+            self.dirty = true;
+        }
+        if self.dirty && !self.pending_frame && self.size.0 > 0 {
+            self.paint(qh)?;
+        }
+        Ok(())
+    }
+    fn paint(&mut self, qh: &QueueHandle<Self>) -> Result<(), Box<dyn std::error::Error>> {
+        let (w, h) = self.size;
+        let (hour, minute, period, date) = crate::lock::clock();
+        let mut model = BTreeMap::from([
+            ("hour".into(), Value::Text(hour)),
+            ("minute".into(), Value::Text(minute)),
+            ("period".into(), Value::Text(period)),
+            ("date".into(), Value::Text(date)),
+            ("username".into(), Value::Text(self.username.clone())),
+            ("visible_text".into(), Value::Text(self.visible.clone())),
+            ("prompt".into(), Value::Text(self.prompt.clone())),
+            ("status".into(), Value::Text(self.status.clone())),
+            ("focus".into(), Value::Number(self.focus as f64)),
+            ("active".into(), Value::Bool(true)),
+            ("scale".into(), Value::Number(1.)),
+            (
+                "caps".into(),
+                Value::Bool(self.keyboard.as_ref().is_some_and(Keyboard::caps)),
+            ),
+            (
+                "layout".into(),
+                Value::Text(
+                    self.keyboard
+                        .as_ref()
+                        .map(|k| display(&k.layout(), 64))
+                        .unwrap_or_else(|| "Keyboard".into()),
+                ),
+            ),
+            ("can_restart".into(), Value::Bool(self.can_power.0)),
+            ("can_power".into(), Value::Bool(self.can_power.1)),
+            ("picker".into(), Value::Bool(self.picker)),
+            (
+                "session_name".into(),
+                Value::Text(
+                    self.sessions
+                        .get(self.selected)
+                        .map(|s| display(&s.name, 60))
+                        .unwrap_or_else(|| "No sessions installed".into()),
+                ),
+            ),
+            (
+                "session_list".into(),
+                Value::Text(
+                    self.sessions
+                        .iter()
+                        .enumerate()
+                        .skip(self.selected.saturating_sub(1))
+                        .take(3)
+                        .map(|(i, s)| {
+                            format!(
+                                "{}{}{}",
+                                if i == self.selected { "→ " } else { "" },
+                                display(&s.name, 40),
+                                s.unsupported
+                                    .as_ref()
+                                    .map(|r| format!(" (unsupported: {})", display(r, 50)))
+                                    .unwrap_or_default()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+            ),
+        ]);
+        model.insert(
+            "bullets".into(),
+            Value::Number(if self.style == Some(PromptStyle::Secret) {
+                self.input
+                    .as_bytes()
+                    .iter()
+                    .filter(|b| **b & 0xc0 != 0x80)
+                    .count() as f64
+            } else {
+                0.
+            }),
+        );
+        let scene = self.view.render(w, h, model)?;
+        self.renderer.prepare(&scene, 1.)?;
+        let mut overlay = vec![0; w as usize * h as usize * 4];
+        self.renderer.render(
+            &scene,
+            ShmTarget {
+                bytes: &mut overlay,
+                width: w,
+                height: h,
+                scale: 1.,
+                format: PixelFormat::Rgba,
+            },
+            Damage::full(w, h),
+        )?;
+        let (buffer, canvas) = self.pool.create_buffer(
+            w as i32,
+            h as i32,
+            w as i32 * 4,
+            wayland_client::protocol::wl_shm::Format::Xrgb8888,
+        )?;
+        let background = self.palette.get("background")?;
+        for p in canvas.as_chunks_mut::<4>().0 {
+            p.copy_from_slice(&background);
+        }
+        if let Some(b) = &self.backdrop {
+            b.paint(canvas, 0., 1.);
+        }
+        for (out, front) in canvas
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(overlay.as_chunks::<4>().0)
+        {
+            let alpha = u16::from(front[3]);
+            for c in 0..3 {
+                out[c] =
+                    (u16::from(front[c]) + u16::from(out[c]) * (255 - alpha) / 255).min(255) as u8;
+            }
+            out.swap(0, 2);
+            out[3] = 255;
+        }
+        let surface = self.window.wl_surface();
+        surface.frame(
+            qh,
+            smithay_client_toolkit::compositor::FrameCallbackData(surface.clone()),
+        );
+        buffer.attach_to(surface)?;
+        surface.damage_buffer(0, 0, w as i32, h as i32);
+        self.window.commit();
+        self.pending_frame = true;
+        self.dirty = false;
+        Ok(())
+    }
+}
+impl WindowHandler for App {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+        if !self.launching {
+            self.cancel();
+            self.close_requested = true;
+        }
+    }
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &Window,
+        c: WindowConfigure,
+        _: u32,
+    ) {
+        let size = (
+            c.new_size.0.map_or(1280, |n| n.get()),
+            c.new_size.1.map_or(960, |n| n.get()),
+        );
+        if size.0 > 16384 || size.1 > 16384 || u64::from(size.0) * u64::from(size.1) > 64_000_000 {
+            self.exit = true;
+            return;
+        }
+        self.size = size;
+        self.backdrop = self
+            .wallpaper
+            .as_ref()
+            .map(|w| Backdrop::new(w, size.0, size.1));
+        self.pending_frame = false;
+        self.dirty = true;
+    }
+}
+impl CompositorHandler for App {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: i32,
+    ) {
+        self.dirty = true;
+    }
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+        self.dirty = true;
+    }
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        self.pending_frame = false;
+    }
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.input.clear();
+    }
+}
+impl ProvidesRegistryState for App {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState, SeatState,];
+}
+impl ShmHandler for App {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+impl SeatHandler for App {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seats
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard {
+            let k = seat.get_keyboard(qh, NativeKeyboard);
+            self.keyboards.push((seat, k));
+        }
+    }
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard {
+            self.input.clear();
+            self.keyboards.retain(|(s, k)| {
+                if *s == seat {
+                    k.release();
+                    false
+                } else {
+                    true
+                }
+            });
+            self.keyboard = None;
+        }
+    }
+    fn remove_seat(&mut self, c: &Connection, q: &QueueHandle<Self>, s: wl_seat::WlSeat) {
+        self.remove_capability(c, q, s, Capability::Keyboard);
+    }
+}
+impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> for NativeKeyboard {
+    fn event(
+        &self,
+        app: &mut App,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        match event {
+            wl_keyboard::Event::Keymap {
+                format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
+                fd,
+                size,
+            } => {
+                app.input.clear();
+                app.keyboard = Keyboard::new(fd, size).ok();
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                app.input.clear();
+                app.visible.clear();
+                if let Some(k) = &mut app.keyboard {
+                    k.reset();
+                }
+            }
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => {
+                if let Some(k) = &mut app.keyboard {
+                    k.modifiers(mods_depressed, mods_latched, mods_locked, group);
+                }
+            }
+            wl_keyboard::Event::Key {
+                key,
+                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                ..
+            } => {
+                if let Some(k) = &mut app.keyboard {
+                    let key = k.key(key);
+                    app.key(key);
+                }
+            }
+            _ => (),
+        }
+        app.dirty = true;
+    }
+}
+smithay_client_toolkit::delegate_registry!(App);
+smithay_client_toolkit::delegate_dispatch2!(App);
+
+fn display(text: &str, limit: usize) -> String {
+    let mut out = String::new();
+    for ch in text.chars().filter(|c| !c.is_control()) {
+        if out.len() + ch.len_utf8() > limit {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+fn system_ui() -> io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let root = std::path::Path::new("/usr/share/clasp");
+    fn check(path: &std::path::Path) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(path)?;
+        if m.uid() != 0 || m.mode() & 0o022 != 0 || m.file_type().is_symlink() {
+            return Err(io::Error::other("untrusted greeter assets"));
+        }
+        if m.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                check(&entry?.path())?;
+            }
+        } else if !m.is_file() {
+            return Err(io::Error::other("invalid greeter asset"));
+        }
+        Ok(())
+    }
+    for path in ["/usr", "/usr/share"] {
+        let m = std::fs::symlink_metadata(path)?;
+        if !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0 {
+            return Err(io::Error::other("untrusted package directory"));
+        }
+    }
+    check(root)?;
+    Ok(root.join("ui"))
+}

@@ -2,7 +2,7 @@
 
 Clasp is Nacre's Rust/Bead/Luau authentication application, licensed
 [GPL-3.0-only](LICENSE). Bead remains an independent MIT framework, pinned by
-exact revision. Login through greetd is planned for M1.
+exact revision. `clasp greet` adds experimental greetd login; see [M1](docs/M1.md).
 
 **M0 is experimental and restricted to disposable/private sessions.** Read the
 [acceptance record](docs/M0.md) before running it. No installer, PAM policy,
@@ -33,6 +33,19 @@ XKB layouts locally. Clipboard and external IME input are disabled. Compose/dead
 keys that produce a Unicode scalar use native xkbcommon composition. Add
 `--reduced-motion` for a static blurred wallpaper.
 
+In the future disposable greetd/Cage environment, with root-owned package assets
+at `/usr/share/clasp/{ui,assets}` and `GREETD_SOCK` supplied by greetd:
+
+```sh
+clasp greet
+```
+
+The greeter reads only system Wayland session entries and the fixed administrator
+appearance export. Type a username and press Enter; respond to each PAM prompt
+or acknowledge information/errors with Enter. Tab reaches the session picker;
+Enter opens it, Tab/Shift+Tab choose, Enter selects. Escape cancels and returns
+to username. C0003 must prove real Cage/greetd handoff before deployment.
+
 Power controls appear only when logind reports permission without an interactive
 polkit challenge. They require confirmation and use logind through `busctl`.
 Install the IBM Plex Sans font through the system's font package for the intended
@@ -40,7 +53,7 @@ typography; the font resolver falls back when unavailable.
 
 - [Design](docs/DESIGN.md): architecture, recovery and M0–M4 gates.
 - [Owner decisions](docs/OPEN-QUESTIONS.md).
-- [M1 appearance export contract](docs/appearance-export.md), design only.
+- [M1 appearance export contract](docs/appearance-export.md); reader implemented, exporter deferred.
 
 Nacre's existing production Hyprlock preparation stays in Nacre until the
 design's M3 trust/cleanup deadline. Clasp does not duplicate that renderer.

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 mod appearance;
 mod auth;
+mod greet;
+mod greet_ipc;
 mod keyboard;
 mod lock;
 mod pam;
 mod power;
 mod secret;
+mod sessions;
 mod view;
 
 use std::{
@@ -67,9 +70,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args == ["--check"] {
         return check();
     }
+    if args == ["greet"] {
+        return greet::run();
+    }
     if args.is_empty() || args == ["--help"] {
         println!(
-            "clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion]\nclasp --check\nExperimental private-session M0 build. No installation or idle integration."
+            "clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion]\nclasp greet\nclasp --check\nExperimental private-session build. No installation or idle integration."
         );
         return Ok(());
     }
@@ -225,6 +231,7 @@ fn check() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     secret.clear();
+    view::check_greeter()?;
     println!("CLASP_CHECK_OK states=idle,error,caps scale=1,1.5 secret_stores=absent backend=cpu");
     Ok(())
 }
