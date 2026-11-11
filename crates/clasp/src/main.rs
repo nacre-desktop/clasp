@@ -7,6 +7,7 @@ mod keyboard;
 mod lock;
 mod pam;
 mod power;
+mod rendezvous;
 mod secret;
 mod sessions;
 mod view;

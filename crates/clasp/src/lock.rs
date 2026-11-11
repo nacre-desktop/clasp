@@ -91,7 +91,15 @@ struct App {
     reveal: f32,
 }
 
-pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
+    // Declare before Wayland resources so the flock outlives their teardown.
+    let mut rendezvous = crate::rendezvous::Rendezvous::open()?;
+    if !rendezvous.is_owner() {
+        let mut ready = options.ready.take().ok_or("lock owner already exists")?;
+        rendezvous.wait()?;
+        ready.write_all(b"L")?;
+        return Ok(());
+    }
     let conn = Connection::connect_to_env()?;
     let (globals, queue) = registry_queue_init(&conn)?;
     let qh = queue.handle();
@@ -143,7 +151,10 @@ pub fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     WaylandSource::new(conn.clone(), queue).insert(event_loop.handle())?;
     while !app.exit {
         event_loop.dispatch(Duration::from_millis(16), &mut app)?;
-        app.tick(&qh);
+        if !app.exit {
+            rendezvous.poll(app.locked);
+            app.tick(&qh);
+        }
         conn.flush()?;
     }
     if app.authenticated && app.locked {
