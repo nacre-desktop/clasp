@@ -113,8 +113,14 @@ impl Rendezvous {
     ) -> io::Result<Self> {
         match self.wait_for(deadline.saturating_duration_since(Instant::now())) {
             Ok(()) => Ok(self),
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                // EOF can precede the owner's final Wayland teardown. Wait for
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                // Closing a listener resets unaccepted connections. Either
+                // disconnect can precede final Wayland teardown. Wait for
                 // its flock to disappear before the single ownership retry.
                 loop {
                     if unsafe { libc::flock(self._lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) }
@@ -382,6 +388,41 @@ mod tests {
             late.read_exact(&mut byte).unwrap();
             assert_eq!(byte, *b"L");
         }
+    }
+    #[test]
+    fn unaccepted_connection_retries_owner_exit_without_readiness() {
+        let runtime = Runtime::new();
+        let owner = runtime.open();
+        let caller = runtime.open();
+        let path = runtime.0.clone();
+        let waiter = std::thread::spawn(move || {
+            caller.retry_with(Instant::now() + Duration::from_secs(2), || {
+                Rendezvous::at(&path, "wayland-1")
+            })
+        });
+        // Observe a queued connection without accepting it: listener close
+        // produces ECONNRESET, whereas closing an accepted stream gives EOF.
+        let mut pending = libc::pollfd {
+            fd: owner.listener.as_ref().unwrap().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(unsafe { libc::poll(&mut pending, 1, 1000) }, 1);
+        assert_ne!(pending.revents & libc::POLLIN, 0);
+        drop(owner);
+        let mut replacement = waiter.join().unwrap().unwrap();
+        assert!(replacement.is_owner());
+        let mut late = UnixStream::connect(&replacement.path).unwrap();
+        late.set_nonblocking(true).unwrap();
+        replacement.poll(false);
+        assert_eq!(
+            late.read(&mut [0]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        replacement.poll(true);
+        let mut byte = [0];
+        late.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, *b"L");
     }
     #[test]
     fn stop_closes_pending_and_late_callers_without_readiness() {

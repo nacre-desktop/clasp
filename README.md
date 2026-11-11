@@ -31,8 +31,8 @@ through a private socket in `$XDG_RUNTIME_DIR/clasp`; each waits for that owner'
 real readiness. Both environment variables must be set; display names must be
 simple filenames (letters, digits, `-`, `_`, `.`). A refused, disconnected or
 timed-out request fails. Plain `clasp lock` fails if an owner already exists.
-On owner EOF, a waiting caller retries ownership once within its 15-second
-budget; a replacement requires a fresh compositor `locked` and authentication.
+On owner disconnect (EOF or reset), a waiting caller retries ownership once
+within its 15-second budget; a replacement requires a fresh compositor `locked` and authentication.
 Once unlock is decided, the old owner stops sending readiness. Escape clears and
 cancels authentication; Enter responds to the current PAM prompt. Tab/Shift+Tab
 move focus. F12 or the keyboard-layout control cycles the compositor-provided

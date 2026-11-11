@@ -172,7 +172,7 @@ elements over that opaque base; they must never fade the desktop into view.
 
 The flock selects one owner per Wayland display. Once authentication decides to
 unlock, that owner stops readiness replies and closes pending callers before
-`unlock_and_destroy`. On owner EOF, a caller retries ownership once within its
+`unlock_and_destroy`. On owner disconnect (EOF or reset), a caller retries ownership once within its
 remaining 15-second budget; a replacement must obtain its own real `locked`.
 If another owner wins, the caller waits for that owner's readiness instead.
 
