@@ -336,6 +336,7 @@ mod tests {
             let caller = runtime.open();
             assert!(!caller.is_owner());
             let listener = owner.listener.take().unwrap();
+            listener.set_nonblocking(false).unwrap();
             let server = std::thread::spawn(move || {
                 let (mut socket, _) = listener.accept().unwrap();
                 std::thread::sleep(Duration::from_millis(delay));
