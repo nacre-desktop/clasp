@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ubuntu:24.04
-      options: --cpus=8 --memory=16g --ulimit memlock=8388608:8388608
+      options: --ulimit memlock=8388608:8388608
     defaults:
       run:
         shell: nice -n 10 bash -e -o pipefail {0}
