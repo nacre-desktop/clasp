@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! One owner per Wayland display; the only reply is compositor-confirmed readiness.
 use std::{
+    cell::Cell,
     fs::{File, OpenOptions},
     io::{self, Read, Write},
     os::{
@@ -14,7 +15,6 @@ use std::{
     time::{Duration, Instant},
 };
 const CAP: usize = 16;
-const BUDGET: Duration = Duration::from_secs(15);
 
 pub struct Rendezvous {
     _dir: File,
@@ -22,6 +22,8 @@ pub struct Rendezvous {
     path: PathBuf,
     listener: Option<UnixListener>,
     callers: Vec<UnixStream>,
+    closing: bool,
+    peer: Cell<libc::pid_t>,
 }
 impl Rendezvous {
     pub fn open() -> io::Result<Self> {
@@ -70,20 +72,14 @@ impl Rendezvous {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(base.join(format!("{display}.lock")))?;
-        let meta = lock.metadata()?;
-        if !meta.is_file()
-            || meta.uid() != unsafe { libc::getuid() }
-            || meta.nlink() != 1
-            || meta.mode() & 0o777 != 0o600
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
         let mut result = Self {
             _dir: dir,
             _lock: lock,
             path: base.join(format!("{display}.sock")),
             listener: None,
             callers: Vec::new(),
+            closing: false,
+            peer: Cell::new(0),
         };
         if unsafe { libc::flock(result._lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             let e = io::Error::last_os_error();
@@ -107,8 +103,53 @@ impl Rendezvous {
     pub fn is_owner(&self) -> bool {
         self.listener.is_some()
     }
-    pub fn wait(&self) -> io::Result<()> {
-        self.wait_for(BUDGET)
+    pub fn wait_or_retry(self, deadline: Instant) -> io::Result<Self> {
+        self.retry_with(deadline, Self::open)
+    }
+    fn retry_with(
+        self,
+        deadline: Instant,
+        open: impl FnOnce() -> io::Result<Self>,
+    ) -> io::Result<Self> {
+        match self.wait_for(deadline.saturating_duration_since(Instant::now())) {
+            Ok(()) => Ok(self),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                // EOF can precede the owner's final Wayland teardown. Wait for
+                // its flock to disappear before the single ownership retry.
+                loop {
+                    if unsafe { libc::flock(self._lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) }
+                        == 0
+                    {
+                        unsafe {
+                            libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
+                        }
+                        break;
+                    }
+                    // A replacement may win the flock before us. Its socket
+                    // credentials distinguish it from the outgoing owner.
+                    if let Ok(stream) = connect(&self.path)
+                        && credentials(&stream)?.pid != self.peer.get()
+                    {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                drop(self);
+                let next = open()?;
+                if !next.is_owner() {
+                    next.wait_for(deadline.saturating_duration_since(Instant::now()))?;
+                }
+                Ok(next)
+            }
+            Err(e) => Err(e),
+        }
+    }
+    pub fn stop(&mut self) {
+        self.closing = true;
+        self.callers.clear();
     }
     fn wait_for(&self, budget: Duration) -> io::Result<()> {
         let deadline = Instant::now() + budget;
@@ -126,21 +167,8 @@ impl Rendezvous {
                 Err(e) => return Err(e),
             }
         };
-        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-        let mut size = std::mem::size_of_val(&cred) as libc::socklen_t;
-        if unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&mut cred as *mut libc::ucred).cast(),
-                &mut size,
-            )
-        } != 0
-            || cred.uid != unsafe { libc::getuid() }
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        let cred = credentials(&stream)?;
+        self.peer.set(cred.pid);
         let remaining = || {
             deadline
                 .checked_duration_since(Instant::now())
@@ -169,7 +197,7 @@ impl Rendezvous {
             let Ok((stream, _)) = listener.accept() else {
                 break;
             };
-            if self.callers.len() < CAP && stream.set_nonblocking(true).is_ok() {
+            if !self.closing && self.callers.len() < CAP && stream.set_nonblocking(true).is_ok() {
                 self.callers.push(stream);
             }
         }
@@ -182,6 +210,25 @@ impl Rendezvous {
         });
     }
 }
+fn credentials(stream: &UnixStream) -> io::Result<libc::ucred> {
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of_val(&cred) as libc::socklen_t;
+    if unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut size,
+        )
+    } != 0
+        || cred.uid != unsafe { libc::getuid() }
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(cred)
+}
+
 fn private_directory(dir: &File) -> io::Result<()> {
     let meta = dir.metadata()?;
     if meta.uid() != unsafe { libc::getuid() } || meta.mode() & 0o7777 != 0o700 {
@@ -298,30 +345,70 @@ mod tests {
         }
     }
     #[test]
-    fn dead_owner_fails_waiter_and_next_invocation_can_own() {
+    fn owner_exit_and_unlock_retry_ownership_without_reporting_ready() {
+        for unlocking in [false, true] {
+            let runtime = Runtime::new();
+            let mut owner = runtime.open();
+            let caller = runtime.open();
+            let path = runtime.0.clone();
+            let waiter = std::thread::spawn(move || {
+                caller.retry_with(Instant::now() + Duration::from_secs(2), || {
+                    Rendezvous::at(&path, "wayland-1")
+                })
+            });
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while owner.callers.is_empty() {
+                owner.poll(false);
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            if unlocking {
+                owner.stop();
+                owner.poll(true); // An unlock decision permanently disables replies.
+                assert!(!waiter.is_finished());
+            }
+            drop(owner);
+            let mut replacement = waiter.join().unwrap().unwrap();
+            assert!(replacement.is_owner());
+            let mut late = UnixStream::connect(&replacement.path).unwrap();
+            late.set_nonblocking(true).unwrap();
+            replacement.poll(false);
+            assert_eq!(
+                late.read(&mut [0]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            replacement.poll(true);
+            let mut byte = [0];
+            late.read_exact(&mut byte).unwrap();
+            assert_eq!(byte, *b"L");
+        }
+    }
+    #[test]
+    fn stop_closes_pending_and_late_callers_without_readiness() {
         let runtime = Runtime::new();
         let mut owner = runtime.open();
-        let caller = runtime.open();
-        let waiter = std::thread::spawn(move || caller.wait_for(Duration::from_secs(1)));
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while owner.callers.is_empty() {
-            owner.poll(false);
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-        drop(owner);
-        assert!(waiter.join().unwrap().is_err());
-        assert!(runtime.open().is_owner());
+        let mut pending = UnixStream::connect(&owner.path).unwrap();
+        owner.poll(false);
+        owner.stop();
+        assert_eq!(pending.read(&mut [0]).unwrap(), 0);
+        let mut late = UnixStream::connect(&owner.path).unwrap();
+        owner.poll(true);
+        assert_eq!(late.read(&mut [0]).unwrap(), 0);
     }
     #[test]
     fn full_backlog_still_times_out() {
         let runtime = Runtime::new();
         let owner = runtime.open();
         let caller = runtime.open();
+        // Set this test listener's backlog explicitly; SOMAXCONN varies by host.
+        assert_eq!(
+            unsafe { libc::listen(owner.listener.as_ref().unwrap().as_raw_fd(), 1) },
+            0
+        );
         let mut streams = Vec::new();
         while let Ok(stream) = connect(&owner.path) {
             streams.push(stream);
-            assert!(streams.len() < 512);
+            assert!(streams.len() < 4);
         }
         let start = Instant::now();
         assert!(caller.wait_for(Duration::from_millis(50)).is_err());
@@ -336,8 +423,17 @@ mod tests {
         drop(stale);
         drop(owner);
         assert!(path.exists());
-        let owner = runtime.open();
-        assert!(owner.is_owner());
+        // Parallel tests spawn children: fork can briefly retain a CLOEXEC fd
+        // until exec, so wait for those inherited references to close as well.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let owner = loop {
+            let candidate = runtime.open();
+            if candidate.is_owner() {
+                break candidate;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        };
         drop(owner);
         assert!(!path.exists());
     }

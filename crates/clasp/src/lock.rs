@@ -95,10 +95,14 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
     // Declare before Wayland resources so the flock outlives their teardown.
     let mut rendezvous = crate::rendezvous::Rendezvous::open()?;
     if !rendezvous.is_owner() {
-        let mut ready = options.ready.take().ok_or("lock owner already exists")?;
-        rendezvous.wait()?;
-        ready.write_all(b"L")?;
-        return Ok(());
+        if options.ready.is_none() {
+            return Err("lock owner already exists".into());
+        }
+        rendezvous = rendezvous.wait_or_retry(Instant::now() + Duration::from_secs(15))?;
+        if !rendezvous.is_owner() {
+            options.ready.take().unwrap().write_all(b"L")?;
+            return Ok(());
+        }
     }
     let conn = Connection::connect_to_env()?;
     let (globals, queue) = registry_queue_init(&conn)?;
@@ -152,11 +156,16 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
     while !app.exit {
         event_loop.dispatch(Duration::from_millis(16), &mut app)?;
         if !app.exit {
-            rendezvous.poll(app.locked);
             app.tick(&qh);
+            if app.exit {
+                rendezvous.stop();
+            } else {
+                rendezvous.poll(app.locked);
+            }
         }
         conn.flush()?;
     }
+    rendezvous.stop();
     if app.authenticated && app.locked {
         app.secret.clear();
         app.attempt = None;

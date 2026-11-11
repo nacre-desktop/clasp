@@ -168,6 +168,14 @@ UI failure falls back to an opaque minimal prompt where possible; otherwise
 the compositor's solid lock remains. Smooth animations can reveal decorative
 elements over that opaque base; they must never fade the desktop into view.
 
+#### Implemented rendezvous lifecycle
+
+The flock selects one owner per Wayland display. Once authentication decides to
+unlock, that owner stops readiness replies and closes pending callers before
+`unlock_and_destroy`. On owner EOF, a caller retries ownership once within its
+remaining 15-second budget; a replacement must obtain its own real `locked`.
+If another owner wins, the caller waits for that owner's readiness instead.
+
 ### Triggers and suspend ordering
 
 All Nacre actions, idle timeout and external `loginctl lock-session` requests
