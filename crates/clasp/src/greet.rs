@@ -34,11 +34,21 @@ use std::{
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
+
 use wayland_client::{
     Connection, QueueHandle, WEnum,
     globals::registry_queue_init,
     protocol::{wl_keyboard, wl_output, wl_seat, wl_surface},
 };
+
+#[derive(Debug)]
+pub struct NoUsableFont;
+impl std::fmt::Display for NoUsableFont {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no usable font found")
+    }
+}
+impl std::error::Error for NoUsableFont {}
 
 type Reply = (Client, io::Result<Outcome>);
 const EXPIRED_PASSWORD_HINT: &str = "Password expired. Change it on tty2 (Ctrl+Alt+F2).";
@@ -130,6 +140,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             std::env::set_var(key, value);
         }
     }
+    ensure_usable_font()?;
     let ui_root = system_ui()?;
     let client = connect()?;
     let conn = Connection::connect_to_env()?;
@@ -204,6 +215,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     app.input.clear();
     Ok(())
+}
+
+fn ensure_usable_font() -> Result<(), NoUsableFont> {
+    crate::view::has_usable_fonts()
+        .then_some(())
+        .ok_or(NoUsableFont)
 }
 impl App {
     fn busy(&self) -> bool {
@@ -627,20 +644,26 @@ impl App {
                 0.
             }),
         );
-        let scene = self.view.render(w, h, model)?;
-        self.renderer.prepare(&scene, 1.)?;
-        let mut overlay = vec![0; w as usize * h as usize * 4];
-        self.renderer.render(
-            &scene,
-            ShmTarget {
-                bytes: &mut overlay,
-                width: w,
-                height: h,
-                scale: 1.,
-                format: PixelFormat::Rgba,
+        let overlay = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || -> Result<_, Box<dyn std::error::Error>> {
+                let scene = self.view.render(w, h, model)?;
+                self.renderer.prepare(&scene, 1.)?;
+                let mut overlay = vec![0; w as usize * h as usize * 4];
+                self.renderer.render(
+                    &scene,
+                    ShmTarget {
+                        bytes: &mut overlay,
+                        width: w,
+                        height: h,
+                        scale: 1.,
+                        format: PixelFormat::Rgba,
+                    },
+                    Damage::full(w, h),
+                )?;
+                Ok(overlay)
             },
-            Damage::full(w, h),
-        )?;
+        ))
+        .unwrap_or_else(|_| Err("view rendering failed".into()))?;
         let (buffer, canvas) = self.pool.create_buffer(
             w as i32,
             h as i32,
@@ -919,7 +942,11 @@ fn system_ui() -> io::Result<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{cancel_retry, expired_password_message, take_retry, text_blocked};
-    use std::time::{Duration, Instant};
+    use std::{
+        fs,
+        process::Command,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
 
     #[test]
     fn retry_waits_then_yields_the_same_user_once() {
@@ -964,5 +991,52 @@ mod tests {
         assert!(expired_password_message("Password must be changed."));
         assert!(!expired_password_message("Authentication failure"));
         assert!(!expired_password_message("User alice does not exist"));
+    }
+
+    #[test]
+    fn empty_fontconfig_takes_clean_error_path() {
+        const CHILD: &str = "CLASP_EMPTY_FONTCONFIG_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(super::ensure_usable_font().is_err());
+            return;
+        }
+
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("clasp-font-check-{}-{id}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let empty_fonts = dir.join("fonts");
+        let cache = dir.join("cache");
+        fs::create_dir_all(&empty_fonts).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let config = dir.join("fonts.conf");
+        fs::write(
+            &config,
+            format!(
+                "<fontconfig><dir>{}</dir><cachedir>{}</cachedir></fontconfig>",
+                empty_fonts.display(),
+                cache.display()
+            ),
+        )
+        .unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "greet::tests::empty_fontconfig_takes_clean_error_path",
+            ])
+            .env(CHILD, "1")
+            .env("FONTCONFIG_FILE", config)
+            .env("FONTCONFIG_PATH", &dir)
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

@@ -49,9 +49,21 @@ fn protect_process() -> io::Result<()> {
 fn main() {
     // Do not print arbitrary errors: PAM, key, source and asset payloads never
     // become diagnostic strings on the authentication path.
-    if run().is_err() {
-        eprintln!("clasp: operation failed");
-        std::process::exit(1);
+    if let Err(error) = run() {
+        std::process::exit(report_error(error.as_ref(), &mut io::stderr().lock()));
+    }
+}
+
+fn report_error(error: &(dyn std::error::Error + 'static), stderr: &mut impl io::Write) -> i32 {
+    if error.is::<greet::NoUsableFont>() {
+        let _ = writeln!(
+            stderr,
+            "clasp greet: no usable font found; install a font package (e.g. ttf-dejavu)"
+        );
+        2
+    } else {
+        let _ = writeln!(stderr, "clasp: operation failed");
+        1
     }
 }
 
@@ -242,5 +254,16 @@ mod tests {
     #[test]
     fn headless_auth_states_render_without_secret_stores() {
         super::check().unwrap();
+    }
+
+    #[test]
+    fn no_font_error_has_fixed_diagnostic_and_distinct_status() {
+        let mut stderr = Vec::new();
+        let status = super::report_error(&super::greet::NoUsableFont, &mut stderr);
+        assert_eq!(status, 2);
+        assert_eq!(
+            stderr,
+            b"clasp greet: no usable font found; install a font package (e.g. ttf-dejavu)\n"
+        );
     }
 }

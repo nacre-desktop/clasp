@@ -163,6 +163,13 @@ pub fn blank(width: u32, height: u32) -> Scene {
     }
 }
 
+/// Whether Fontconfig can resolve at least one parseable system font face.
+pub fn has_usable_fonts() -> bool {
+    let mut fonts = fontdb::Database::new();
+    fonts.load_system_fonts();
+    !fonts.is_empty()
+}
+
 /// Headless CPU coverage for the non-editable greeter presentation boundary.
 pub fn check_greeter() -> Result<(), Box<dyn Error>> {
     use bead_render::{Damage, PixelFormat, RendererKind, ShmTarget};

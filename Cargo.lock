@@ -200,6 +200,7 @@ dependencies = [
  "bead-core",
  "bead-render",
  "bead-ui",
+ "fontdb",
  "image",
  "libc",
  "serde",
