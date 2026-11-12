@@ -18,7 +18,8 @@ return function(hour, minute, period, date, scale, compact)
         ui.Column {
             id = "minute-stack", width = g.minute_width * clock_scale,
             height = (s.minute + s.period + spacing.xs) * clock_scale,
-            align = "start", justify = "center",
+            align = "start", justify = "center", gap = spacing.xs * clock_scale,
+            translate_y = g.minute_stack_y_offset * clock_scale,
             ui.Text { id = "minute", text = minute, width = "100%",
                 height = s.minute * clock_scale * 1.1, family = t.family,
                 font_size = s.minute * clock_scale, color = "primary" },
@@ -28,7 +29,7 @@ return function(hour, minute, period, date, scale, compact)
         },
     }
     return ui.Column {
-        id = "clock-anchor", position = "absolute", left = 0,
+        id = "clock-anchor", position = "absolute", left = compact and 0 or g.clock_left * scale,
         top = tostring((compact and g.compact_clock_top or g.clock_top) * 100) .. "%",
         width = "100%", height = tostring((compact and g.compact_clock_height or g.clock_height) * 100) .. "%",
         align = "center", justify = "center",

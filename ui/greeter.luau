@@ -20,19 +20,19 @@ local caps = ui.resolve_for_check(ui.bind("caps"))
 local can_restart, can_power = ui.resolve_for_check(ui.bind("can_restart")), ui.resolve_for_check(ui.bind("can_power"))
 local g, s, gap = t.geometry, t.size, t.spacing
 local clock = require("./clock")(hour, minute, period, date, scale, compact)
-local controls = { id = "greeter-controls", width = compact and "100%" or math.min(g.pearl_width * 1.35 * scale, 620),
+local controls = { id = "greeter-controls", width = compact and "100%" or math.min(g.controls_width * 1.35 * scale, 620),
     align = "center", gap = gap.sm * scale, fill = "surface", radius = g.panel_radius * scale, padding = gap.md * scale }
 table.insert(controls, ui.Text { id = "greeter-status", text = status ~= "" and status or " ", width = "100%",
     height = s.status * scale * 1.6, family = t.family, font_size = s.status * scale,
     color = status ~= "" and "error" or "onSurfaceVariant", text_align = "center" })
 table.insert(controls, kit.Button { id = "username", text = username ~= "" and username or "Username",
-    width = "100%", height = g.pearl_height * scale, padding = gap.md * scale, radius = t.radii.full,
+    width = "100%", height = g.pearl_height * scale, padding = gap.xs * scale, radius = t.radii.full,
     family = t.family, font_size = s.body * scale, fill = "surfaceContainerHigh", color = "onSurface",
     selected = focus == 4, selected_fill = "surfaceContainerHighest", border_color = focus == 4 and "primary" or "outlineVariant",
     border_width = focus == 4 and 2 or 1, aria_label = "Username; typed text is visible" })
 local secret_text = bullets > 0 and string.rep("•", bullets) or ""
 table.insert(controls, kit.Button { id = "password-pearl", text = secret_text ~= "" and secret_text or (visible ~= "" and visible or prompt),
-    width = "100%", height = g.pearl_height * scale, padding = gap.md * scale, radius = t.radii.full,
+    width = "100%", height = g.pearl_height * scale, padding = gap.xs * scale, radius = t.radii.full,
     family = t.family, font_size = s.body * scale, fill = "surfaceContainerHigh", color = "onSurface",
     selected = focus == 0, selected_fill = "surfaceContainerHighest", border_color = focus == 0 and "primary" or "outlineVariant",
     border_width = focus == 0 and 2 or 1, aria_label = "Password entry; secret text is masked" })

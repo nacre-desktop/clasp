@@ -95,14 +95,16 @@ impl View {
         session.restore_on_start(model);
         session.set_viewport(size.0, size.1);
         let mut scene = session.reload()?;
+        session.check_sources()?;
+        session.commit(scene.clone());
         // Both views resolve palette roles from the runtime appearance snapshot.
         // The bundled file provides the shared default role set; applying the
         // supplied palette here keeps the lock and greeter on the same path.
         if let Some(updated) = session.set_runtime_palette(palette)? {
+            session.check_sources()?;
+            session.commit(updated.clone());
             scene = updated;
         }
-        session.check_sources()?;
-        session.commit(scene.clone());
         Ok(Self {
             session,
             scene,
@@ -360,28 +362,101 @@ mod tests {
     fn supplied_runtime_palette_reaches_lock_clock_text() {
         let mut palette = crate::appearance::palette(None);
         let expected = [0x66, 0x93, 0xb0, 0xff];
-        palette.0.insert("primary".into(), expected);
+        std::sync::Arc::make_mut(&mut palette.0).insert("primary".into(), expected);
         let mut view = View::new(crate::ui_root(), palette).unwrap();
 
-        let scene = view.render(1280, 960, default_model()).unwrap();
-        let clock_color = scene.primitives.iter().find_map(|primitive| match primitive {
-            bead_render::Primitive::Text { text, color, .. } if text == "12" => Some(*color),
-            _ => None,
-        });
+        let mut model = default_model();
+        model.remove("mode");
+        let scene = view.render(1280, 960, model).unwrap();
+        let clock_color = scene
+            .primitives
+            .iter()
+            .find_map(|primitive| match primitive {
+                bead_render::Primitive::Text { text, color, .. } if text == "12" => Some(*color),
+                _ => None,
+            });
         assert_eq!(clock_color, Some(expected));
+    }
+
+    #[test]
+    fn runtime_palette_lock_overlay_stays_transparent_outside_ui() {
+        use bead_render::{Damage, PixelFormat, RendererKind, ShmTarget};
+
+        let mut palette = crate::appearance::palette(None);
+        std::sync::Arc::make_mut(&mut palette.0).insert("primary".into(), [0x66, 0x93, 0xb0, 0xff]);
+        let mut view = View::new(crate::ui_root(), palette).unwrap();
+        let mut model = default_model();
+        model.remove("mode");
+        let scene = view.render(1280, 960, model).unwrap();
+        assert_eq!(scene.opacity, 1.);
+        assert!(!scene.primitives.iter().any(|primitive| matches!(
+            primitive,
+            bead_render::Primitive::Rounded { rect, fill, .. }
+                if rect.x <= 0. && rect.y <= 0. && rect.w >= 1280. && rect.h >= 960. && fill[3] == 255
+        )), "lock overlay must not add an opaque full-viewport background");
+
+        let mut renderer = bead_render::renderer(RendererKind::Cpu).unwrap();
+        renderer.prepare(&scene, 1.).unwrap();
+        let mut pixels = vec![0; 1280 * 960 * 4];
+        renderer
+            .render(
+                &scene,
+                ShmTarget {
+                    bytes: &mut pixels,
+                    width: 1280,
+                    height: 960,
+                    scale: 1.,
+                    format: PixelFormat::Rgba,
+                },
+                Damage::full(1280, 960),
+            )
+            .unwrap();
+        for (x, y) in [(0, 0), (1279, 0), (0, 959), (1279, 959)] {
+            assert_eq!(
+                pixels[(y * 1280 + x) * 4 + 3],
+                0,
+                "overlay corner ({x},{y}) must stay transparent"
+            );
+        }
     }
 
     #[test]
     fn plain_password_prompt_uses_placeholder_and_other_prompts_remain_visible() {
         let mut view = View::new(crate::ui_root(), crate::appearance::palette(None)).unwrap();
         let mut model = default_model();
+        model.remove("mode");
         model.insert("prompt".into(), Value::Text(" Password: ".into()));
+        let scene = view.render(1280, 960, model.clone()).unwrap();
+        let placeholder_height = scene
+            .primitives
+            .iter()
+            .find_map(|primitive| match primitive {
+                bead_render::Primitive::Text { text, rect, .. }
+                    if text == "Enter your password  →" =>
+                {
+                    Some(rect.h)
+                }
+                _ => None,
+            });
+        assert!(placeholder_height.is_some_and(|height| height >= 18.));
+
+        model.insert("prompt".into(), Value::Text(String::new()));
         let scene = view.render(1280, 960, model.clone()).unwrap();
         assert!(scene.primitives.iter().any(|primitive| matches!(
             primitive,
             bead_render::Primitive::Text { text, .. } if text == "Enter your password  →"
         )));
 
+        model.insert("prompt".into(), Value::Text("Password".into()));
+        model.insert("bullets".into(), Value::Number(1.));
+        let scene = view.render(1280, 960, model.clone()).unwrap();
+        assert!(scene.primitives.iter().any(|primitive| matches!(
+            primitive,
+            bead_render::Primitive::Text { text, rect, .. }
+                if text == "●" && rect.h >= 18.
+        )));
+
+        model.insert("bullets".into(), Value::Number(0.));
         model.insert("prompt".into(), Value::Text("One-time code:".into()));
         let scene = view.render(1280, 960, model).unwrap();
         assert!(scene.primitives.iter().any(|primitive| matches!(
@@ -397,7 +472,7 @@ mod tests {
         model.remove("mode");
         model.insert("scale".into(), Value::Number(1.5));
         view.render(1280, 960, model.clone()).unwrap();
-        let pearl = "lock-frame.lower-lock-bar.auth-controls.password-pearl";
+        let pearl = "lock-frame.auth-controls.password-pearl-position.password-pearl";
         let before = view
             .session
             .paint_bounds(pearl)

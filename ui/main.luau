@@ -34,18 +34,25 @@ table.insert(root, clock)
 
 if active then
     local normalized_prompt = string.gsub(prompt, "^%s*(.-)%s*$", "%1")
-    local plain_password_prompt = normalized_prompt == "Password:" or normalized_prompt == "Password"
-    local field_text = bullets > 0 and string.rep("•", bullets)
+    local plain_password_prompt = normalized_prompt == ""
+        or normalized_prompt == "Password:" or normalized_prompt == "Password"
+    local bullet_text = string.rep("● ", bullets)
+    if bullets > 0 then bullet_text = string.sub(bullet_text, 1, -4) end
+    local field_text = bullets > 0 and bullet_text
         or (plain_password_prompt and "Enter your password  →" or prompt)
     local controls = {
         id = "auth-controls",
-        width = compact and "100%" or math.min(g.pearl_width * scale, 620),
-        align = "center",
-        gap = spacing.sm * scale,
-        padding = spacing.md * scale,
+        position = "absolute",
+        left = g.auth_offset * scale,
+        top = g.auth_offset * scale,
+        width = "100%",
+        height = "100%",
     }
     table.insert(controls, ui.Text {
         id = "auth-status",
+        position = "absolute",
+        left = 0,
+        top = tostring(g.status_top * 100) .. "%",
         text = status ~= "" and status or " ",
         width = "100%",
         height = s.status * scale * 1.6,
@@ -54,27 +61,44 @@ if active then
         color = status ~= "" and "error" or "onSurfaceVariant",
         text_align = "center",
     })
-    table.insert(controls, kit.Button {
-        id = "password-pearl",
-        text = field_text,
+    table.insert(controls, ui.Row {
+        id = "password-pearl-position",
+        position = "absolute",
+        left = 0,
+        top = tostring(g.pearl_top * 100) .. "%",
         width = "100%",
         height = g.pearl_height * scale,
-        padding = spacing.md * scale,
-        radius = g.panel_radius * scale,
-        family = t.family,
-        font_size = s.body * scale,
-        fill = "surfaceContainer",
-        color = bullets > 0 and "onSurface" or "onSurfaceVariant",
-        text_align = "center",
-        selected = focus == 0,
-        selected_fill = "surfaceContainer",
-        border_color = focus == 0 and "primary" or "outlineVariant",
-        border_width = 1,
-        aria_label = "Password entry; secret text is never displayed",
-        on_activate = ui.action("submit"),
+        align = "center",
+        justify = "center",
+        kit.Button {
+            id = "password-pearl",
+            text = field_text,
+            width = g.pearl_width * scale,
+            height = g.pearl_height * scale,
+            padding = 0,
+            padding_left = spacing.xs * scale,
+            padding_right = spacing.xs * scale,
+            padding_top = 0,
+            padding_bottom = 0,
+            radius = g.panel_radius * scale,
+            family = t.family,
+            font_size = (bullets > 0 and s.bullet or (plain_password_prompt and s.prompt or s.body)) * scale,
+            fill = ui.alpha("surfaceContainer", 0.69),
+            color = "onSurface",
+            text_align = "center",
+            selected = focus == 0,
+            selected_fill = ui.alpha("surfaceContainer", 0.69),
+            border_color = focus == 0 and ui.alpha("primary", 0.31) or "outlineVariant",
+            border_width = 1,
+            aria_label = "Password entry; secret text is never displayed",
+            on_activate = ui.action("submit"),
+        },
     })
     table.insert(controls, ui.Text {
         id = "caps-lock",
+        position = "absolute",
+        left = 0,
+        top = tostring(g.caps_top * 100) .. "%",
         text = caps and "CAPS LOCK" or " ",
         width = "100%",
         height = s.status * scale * 1.6,
@@ -85,10 +109,13 @@ if active then
     })
     table.insert(controls, ui.Row {
         id = "mode-layout",
+        position = "absolute",
+        left = 0,
+        bottom = tostring(g.actions_bottom * 100) .. "%",
         width = "100%",
         height = t.geometry.action_height * scale,
         align = "center",
-        justify = "space-between",
+        justify = "center",
         gap = spacing.sm * scale,
         ui.Row {
             id = "mode-icons",
@@ -100,7 +127,7 @@ if active then
             ui.Text {
                 id = "mode",
                 text = string.lower(mode),
-                width = s.body * scale * 2,
+                width = g.mode_icon_width * scale,
                 height = s.body * scale * 1.5,
                 family = t.symbol_family,
                 font_size = s.body * scale,
@@ -110,7 +137,7 @@ if active then
             ui.Text {
                 id = "lock-icon",
                 text = "lock",
-                width = s.body * scale * 2,
+                width = g.mode_icon_width * scale,
                 height = s.body * scale * 1.5,
                 family = t.symbol_family,
                 font_size = s.body * scale,
@@ -121,12 +148,17 @@ if active then
         kit.Button {
             id = "layout-toggle",
             text = layout .. "  ·  F12",
-            width = g.mode_width * scale,
+            position = "absolute",
+            top = 0,
+            right = g.layout_right * scale,
+            width = g.layout_width * scale,
             height = t.geometry.action_height * scale,
             family = t.family,
             font_size = s.status * scale,
             selected = focus == 1,
             selected_fill = "primaryContainer",
+            border_color = focus == 1 and "primary" or "outlineVariant",
+            border_width = focus == 1 and 1 or 0.5,
             aria_label = "Keyboard layout " .. layout .. ". Press F12 to switch.",
             on_activate = ui.action("layout_next"),
         },
@@ -134,6 +166,9 @@ if active then
     if can_restart or can_power then
         local power = {
             id = "power-controls",
+            position = "absolute",
+            left = 0,
+            bottom = tostring(g.power_bottom * 100) .. "%",
             width = "100%",
             height = t.geometry.action_height * scale,
             align = "center",
@@ -164,16 +199,7 @@ if active then
         end
         table.insert(controls, ui.Row(power))
     end
-    local lower = {
-        id = "lower-lock-bar",
-        position = "absolute",
-        left = 0,
-        bottom = tostring(g.auth_bottom * 100) .. "%",
-        width = "100%",
-        align = "center",
-    }
-    table.insert(lower, ui.Column(controls))
-    table.insert(root, ui.Column(lower))
+    table.insert(root, ui.Box(controls))
 end
 
 return ui.Box(root)
