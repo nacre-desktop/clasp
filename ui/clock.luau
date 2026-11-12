@@ -16,7 +16,7 @@ return function(hour, minute, period, date, scale, compact)
             height = s.hour * clock_scale * 1.1, family = t.family, font_size = s.hour * clock_scale,
             color = "primary", text_align = "right",
             text_shadow_blur = g.clock_text_shadow_blur * clock_scale,
-            text_shadow_y = 0, text_shadow_color = ui.alpha("shadow", g.clock_text_shadow_alpha) },
+            text_shadow_y = 0, text_shadow_color = ui.alpha("scrim", g.clock_text_shadow_alpha) },
         ui.Column {
             id = "minute-stack", width = g.minute_width * clock_scale,
             height = (s.minute + s.period + spacing.xs) * clock_scale,
@@ -26,7 +26,7 @@ return function(hour, minute, period, date, scale, compact)
                 height = s.minute * clock_scale * 1.1, family = t.family,
                 font_size = s.minute * clock_scale, color = "primary",
                 text_shadow_blur = g.clock_text_shadow_blur * clock_scale,
-                text_shadow_y = 0, text_shadow_color = ui.alpha("shadow", g.clock_text_shadow_alpha) },
+                text_shadow_y = 0, text_shadow_color = ui.alpha("scrim", g.clock_text_shadow_alpha) },
             ui.Text { id = "period", text = period, width = "100%",
                 height = s.period * clock_scale * 1.1, family = t.family,
                 font_size = s.period * clock_scale, color = "onSurface" },
