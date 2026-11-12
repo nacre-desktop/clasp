@@ -61,8 +61,15 @@ impl Keyboard {
         let group = self.state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
         keymap.layout_get_name(group).to_owned()
     }
+    pub fn layout_count(&self) -> u32 {
+        self.state.get_keymap().num_layouts()
+    }
     pub fn switch_layout(&mut self) {
-        self.group = (self.group + 1) % self.state.get_keymap().num_layouts().max(1);
+        let count = self.layout_count();
+        if count <= 1 {
+            return;
+        }
+        self.group = (self.group + 1) % count;
         let (a, b, c, d) = self.mask;
         self.modifiers(a, b, c, d);
         self.reset();
@@ -93,7 +100,13 @@ impl Keyboard {
                 return Key::Escape;
             }
             0xff09 | 0xfe20 => return Key::Tab(shift),
-            0xffc9 => return Key::Layout, // F12; works without compositor shortcuts.
+            0xffc9 => {
+                return if self.layout_count() > 1 {
+                    Key::Layout
+                } else {
+                    Key::Ignore
+                };
+            }
             _ => (),
         }
         // No clipboard, accessibility SetValue, external IME, or editing history.
@@ -156,6 +169,8 @@ mod tests {
     #[test]
     fn non_us_layout_caps_and_clipboard_shortcuts() {
         let mut k = keyboard("us,no", "");
+        assert_eq!(k.layout_count(), 2);
+        assert!(matches!(k.key(88), Key::Layout));
         assert!(matches!(k.key(39), Key::Character(59)));
         k.switch_layout();
         assert!(matches!(k.key(39), Key::Character(248)));
@@ -166,6 +181,15 @@ mod tests {
         let ctrl = k.state.get_keymap().mod_get_index(xkb::MOD_NAME_CTRL);
         k.modifiers(1 << ctrl, 0, 0, 0);
         assert!(matches!(k.key(46), Key::Ignore));
+    }
+
+    #[test]
+    fn one_layout_ignores_f12_without_changing_the_layout() {
+        let mut k = keyboard("no", "");
+        assert_eq!(k.layout_count(), 1);
+        assert!(matches!(k.key(88), Key::Ignore));
+        k.switch_layout();
+        assert_eq!(k.layout(), "Norwegian");
     }
     #[test]
     fn dead_key_composes_without_a_text_event() {

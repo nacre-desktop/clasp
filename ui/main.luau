@@ -12,6 +12,7 @@ local hour = ui.resolve_for_check(ui.bind("hour"))
 local minute = ui.resolve_for_check(ui.bind("minute"))
 local period = ui.resolve_for_check(ui.bind("period"))
 local layout = ui.resolve_for_check(ui.bind("layout"))
+local layout_count = ui.resolve_for_check(ui.bind("layout_count"))
 local date = string.upper(ui.resolve_for_check(ui.bind("date")))
 local prompt = ui.resolve_for_check(ui.bind("prompt"))
 local status = ui.resolve_for_check(ui.bind("status"))
@@ -107,45 +108,24 @@ if active then
         color = "onSurface",
         text_align = "center",
     })
-    table.insert(controls, ui.Row {
-        id = "mode-layout",
-        position = "absolute",
-        left = 0,
-        bottom = tostring(g.actions_bottom * 100) .. "%",
-        width = "100%",
+    local mode_layout = { id = "mode-layout", position = "absolute", left = 0,
+        bottom = tostring(g.actions_bottom * 100) .. "%", width = "100%",
+        height = t.geometry.action_height * scale, align = "center", justify = "center", gap = spacing.sm * scale }
+    table.insert(mode_layout, ui.Row {
+        id = "mode-icons",
+        width = g.mode_width * scale,
         height = t.geometry.action_height * scale,
         align = "center",
         justify = "center",
         gap = spacing.sm * scale,
-        ui.Row {
-            id = "mode-icons",
-            width = g.mode_width * scale,
-            height = t.geometry.action_height * scale,
-            align = "center",
-            justify = "center",
-            gap = spacing.sm * scale,
-            ui.Text {
-                id = "mode",
-                text = string.lower(mode),
-                width = g.mode_icon_width * scale,
-                height = s.body * scale * 1.5,
-                family = t.symbol_family,
-                font_size = s.body * scale,
-                color = "primary",
-                text_align = "center",
-            },
-            ui.Text {
-                id = "lock-icon",
-                text = "lock",
-                width = g.mode_icon_width * scale,
-                height = s.body * scale * 1.5,
-                family = t.symbol_family,
-                font_size = s.body * scale,
-                color = "primary",
-                text_align = "center",
-            },
-        },
-        kit.Button {
+        ui.Text { id = "mode", text = string.lower(mode), width = g.mode_icon_width * scale,
+            height = s.body * scale * 1.5, family = t.symbol_family, font_size = s.body * scale,
+            color = "primary", text_align = "center" },
+        ui.Text { id = "lock-icon", text = "lock", width = g.mode_icon_width * scale,
+            height = s.body * scale * 1.5, family = t.symbol_family, font_size = s.body * scale,
+            color = "primary", text_align = "center" },
+    })
+    if layout_count > 1 then table.insert(mode_layout, kit.Button {
             id = "layout-toggle",
             text = layout .. "  ·  F12",
             position = "absolute",
@@ -161,8 +141,8 @@ if active then
             border_width = focus == 1 and 1 or 0.5,
             aria_label = "Keyboard layout " .. layout .. ". Press F12 to switch.",
             on_activate = ui.action("layout_next"),
-        },
-    })
+        }) end
+    table.insert(controls, ui.Row(mode_layout))
     if can_restart or can_power then
         local power = {
             id = "power-controls",

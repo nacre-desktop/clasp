@@ -250,7 +250,9 @@ impl App {
                 }
                 loop {
                     self.focus = (self.focus + if reverse { 3 } else { 1 }) % 4;
-                    if self.focus < 2
+                    if self.focus == 0
+                        || (self.focus == 1
+                            && self.keyboard.as_ref().is_some_and(|k| k.layout_count() > 1))
                         || (self.focus == 2 && self.can_power.0)
                         || (self.focus == 3 && self.can_power.1)
                     {
@@ -463,6 +465,10 @@ impl App {
                         .map(Keyboard::layout)
                         .unwrap_or_else(|| "Keyboard".into()),
                 ),
+            ),
+            (
+                "layout_count".into(),
+                Value::Number(self.keyboard.as_ref().map_or(1, Keyboard::layout_count) as f64),
             ),
             ("focus".into(), Value::Number(f64::from(self.focus))),
             ("active".into(), Value::Bool(active)),

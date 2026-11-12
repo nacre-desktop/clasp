@@ -19,6 +19,7 @@ const INPUTS: &[(&str, ModelType)] = &[
     ("status", ModelType::Text),
     ("caps", ModelType::Bool),
     ("layout", ModelType::Text),
+    ("layout_count", ModelType::Number),
     ("focus", ModelType::Number),
     ("active", ModelType::Bool),
     ("scale", ModelType::Number),
@@ -310,6 +311,7 @@ fn default_model() -> BTreeMap<String, Value> {
         ("status".into(), Value::Text("".into())),
         ("caps".into(), Value::Bool(false)),
         ("layout".into(), Value::Text("English (US)".into())),
+        ("layout_count".into(), Value::Number(1.)),
         ("focus".into(), Value::Number(0.)),
         ("active".into(), Value::Bool(true)),
         ("scale".into(), Value::Number(1.)),
@@ -374,6 +376,51 @@ fn checked_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn render_layout_case(greeter: bool, count: f64, expected: Option<&str>) {
+        let palette = crate::appearance::palette(None);
+        let mut view = if greeter {
+            View::greeter(crate::ui_root(), palette).unwrap()
+        } else {
+            View::new(crate::ui_root(), palette).unwrap()
+        };
+        let mut model = default_model();
+        model.remove("mode");
+        model.insert("layout".into(), Value::Text("Norwegian".into()));
+        model.insert("layout_count".into(), Value::Number(count));
+        let scene = view.render(1280, 960, model).unwrap();
+        let text: Vec<&str> = scene
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                bead_render::Primitive::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        match expected {
+            Some(name) => assert!(
+                text.iter()
+                    .any(|line| line.contains(name) && line.contains("F12")),
+                "layout chip missing in greeter={greeter}"
+            ),
+            None => assert!(
+                !text.iter().any(|line| line.contains("F12")),
+                "layout chip unexpectedly visible in greeter={greeter}"
+            ),
+        }
+    }
+
+    #[test]
+    fn layout_chip_is_hidden_for_single_layout_in_lock_and_greeter() {
+        render_layout_case(false, 1., None);
+        render_layout_case(true, 1., None);
+    }
+
+    #[test]
+    fn layout_chip_shows_name_for_multiple_layouts_in_lock_and_greeter() {
+        render_layout_case(false, 2., Some("Norwegian"));
+        render_layout_case(true, 2., Some("Norwegian"));
+    }
 
     #[test]
     fn supplied_runtime_palette_reaches_lock_clock_text() {

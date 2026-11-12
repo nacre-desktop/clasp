@@ -8,6 +8,7 @@ local focus = ui.resolve_for_check(ui.bind("focus"))
 local hour, minute = ui.resolve_for_check(ui.bind("hour")), ui.resolve_for_check(ui.bind("minute"))
 local period, date = ui.resolve_for_check(ui.bind("period")), string.upper(ui.resolve_for_check(ui.bind("date")))
 local layout = ui.resolve_for_check(ui.bind("layout"))
+local layout_count = ui.resolve_for_check(ui.bind("layout_count"))
 local status = ui.resolve_for_check(ui.bind("status"))
 local prompt = ui.resolve_for_check(ui.bind("prompt"))
 local password_hint = prompt
@@ -40,17 +41,18 @@ table.insert(controls, kit.Button { id = "password-pearl", text = secret_text ~=
     border_width = focus == 0 and 2 or 1, aria_label = "Password entry; secret text is masked" })
 table.insert(controls, ui.Text { id = "caps-lock", text = caps and "CAPS LOCK" or " ", width = "100%",
     height = s.status * scale * 1.6, family = t.family, font_size = s.status * scale, color = "onSurface", text_align = "center" })
-table.insert(controls, ui.Row { id = "greeter-options", width = "100%", height = g.action_height * scale,
-    align = "center", justify = "space-between", gap = gap.sm * scale,
-    kit.Button { id = "layout-toggle", text = layout .. " · F12", width = "48%", height = g.action_height * scale,
-        family = t.family, font_size = s.status * scale, color = "onSurface", fill = "surfaceContainerHigh",
-        radius = t.radii.full, padding = gap.sm * scale, selected = focus == 1,
-        selected_fill = "surfaceContainerHighest", aria_label = "Keyboard layout " .. layout .. ". Press F12 to switch." },
-    kit.Button { id = "session-picker", text = session .. " · Tab", width = "48%", height = g.action_height * scale,
+local options = { id = "greeter-options", width = "100%", height = g.action_height * scale,
+    align = "center", justify = layout_count > 1 and "space-between" or "center", gap = gap.sm * scale }
+if layout_count > 1 then table.insert(options, kit.Button { id = "layout-toggle", text = layout .. " · F12", width = "48%", height = g.action_height * scale,
+    family = t.family, font_size = s.status * scale, color = "onSurface", fill = "surfaceContainerHigh",
+    radius = t.radii.full, padding = gap.sm * scale, selected = focus == 1,
+    selected_fill = "surfaceContainerHighest", border_color = focus == 1 and "primary" or "outlineVariant",
+    border_width = focus == 1 and 2 or 1, aria_label = "Keyboard layout " .. layout .. ". Press F12 to switch." }) end
+table.insert(options, kit.Button { id = "session-picker", text = session .. " · Tab", width = layout_count > 1 and "48%" or "100%", height = g.action_height * scale,
         family = t.family, font_size = s.status * scale, color = "onSurface", fill = "surfaceContainerHigh",
         radius = t.radii.full, padding = gap.sm * scale, selected = focus == 5,
-        selected_fill = "surfaceContainerHighest", aria_label = "Session: " .. session .. ". Tab cycles choices." },
-})
+        selected_fill = "surfaceContainerHighest", aria_label = "Session: " .. session .. ". Tab cycles choices." })
+table.insert(controls, ui.Row(options))
 if picker then
     table.insert(controls, ui.Text { id = "session-list", text = sessions, width = "100%",
         height = g.action_height * 3 * scale, family = t.family, font_size = s.body * scale,

@@ -295,7 +295,9 @@ impl App {
                 self.confirm = None;
                 loop {
                     self.focus = (self.focus + if reverse { 5 } else { 1 }) % 6;
-                    if (self.focus != 2 || self.can_power.0)
+                    if (self.focus != 1
+                        || self.keyboard.as_ref().is_some_and(|k| k.layout_count() > 1))
+                        && (self.focus != 2 || self.can_power.0)
                         && (self.focus != 3 || self.can_power.1)
                         && (self.focus != 0 || self.style.is_some())
                     {
@@ -572,6 +574,10 @@ impl App {
                         .map(|k| display(&k.layout(), 64))
                         .unwrap_or_else(|| "Keyboard".into()),
                 ),
+            ),
+            (
+                "layout_count".into(),
+                Value::Number(self.keyboard.as_ref().map_or(1, Keyboard::layout_count) as f64),
             ),
             ("can_restart".into(), Value::Bool(self.can_power.0)),
             ("can_power".into(), Value::Bool(self.can_power.1)),
