@@ -452,7 +452,7 @@ UWSM optional to the standalone app. No package hook enables a display manager,
 edits a user's home or changes PAM globally. Package-managed PAM service files
 must preserve administrator edits. No package is published in D1.
 
-Proposed `/etc/greetd/config.toml` for the later VM, **not tested or installed**:
+VM-tested `/etc/greetd/config.toml` profile; this is not enabled by the package:
 
 ```toml
 [terminal]
@@ -463,7 +463,7 @@ switch = true
 source_profile = false
 
 [default_session]
-command = "/usr/bin/dbus-run-session /usr/bin/cage -s -m last -- /usr/bin/clasp greeter"
+command = "cage -s -m last -- clasp greet"
 user = "greeter"
 ```
 
@@ -493,7 +493,8 @@ Do not install unpublished/unreviewed packages just to follow this document.
    install the reviewed example as `/etc/greetd/config.toml`. Enable fallback
    gettys with `sudo systemctl enable getty@tty2.service getty@tty3.service`.
    Verify greetd's unit handles tty1 conflicts; do not hand-edit the live unit.
-3. Log out of the graphical session. Authenticate at tty2, leaving tty3 usable.
+3. Log out of the graphical session. Authenticate at a free fallback TTY (tty3
+   when SDDM occupies tty2), leaving the other fallback getty usable.
    Run `sudo systemctl stop sddm.service`, then
    `sudo systemctl disable sddm.service`, then
    `sudo systemctl enable --force greetd.service`, then

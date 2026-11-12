@@ -10,6 +10,8 @@ local period, date = ui.resolve_for_check(ui.bind("period")), string.upper(ui.re
 local layout = ui.resolve_for_check(ui.bind("layout"))
 local status = ui.resolve_for_check(ui.bind("status"))
 local prompt = ui.resolve_for_check(ui.bind("prompt"))
+local password_hint = prompt
+if password_hint == "" or password_hint == "Username" then password_hint = "Password" end
 local bullets = math.clamp(math.floor(ui.resolve_for_check(ui.bind("bullets"))), 0, 1024)
 local username = ui.resolve_for_check(ui.bind("username"))
 local visible = ui.resolve_for_check(ui.bind("visible_text"))
@@ -31,7 +33,7 @@ table.insert(controls, kit.Button { id = "username", text = username ~= "" and u
     selected = focus == 4, selected_fill = "surfaceContainerHighest", border_color = focus == 4 and "primary" or "outlineVariant",
     border_width = focus == 4 and 2 or 1, aria_label = "Username; typed text is visible" })
 local secret_text = bullets > 0 and string.rep("•", bullets) or ""
-table.insert(controls, kit.Button { id = "password-pearl", text = secret_text ~= "" and secret_text or (visible ~= "" and visible or prompt),
+table.insert(controls, kit.Button { id = "password-pearl", text = secret_text ~= "" and secret_text or (visible ~= "" and visible or password_hint),
     width = "100%", height = g.pearl_height * scale, padding = gap.xs * scale, radius = t.radii.full,
     family = t.family, font_size = s.body * scale, fill = "surfaceContainerHigh", color = "onSurface",
     selected = focus == 0, selected_fill = "surfaceContainerHighest", border_color = focus == 0 and "primary" or "outlineVariant",
@@ -40,9 +42,13 @@ table.insert(controls, ui.Text { id = "caps-lock", text = caps and "CAPS LOCK" o
     height = s.status * scale * 1.6, family = t.family, font_size = s.status * scale, color = "onSurface", text_align = "center" })
 table.insert(controls, ui.Row { id = "greeter-options", width = "100%", height = g.action_height * scale,
     align = "center", justify = "space-between", gap = gap.sm * scale,
-    kit.Button { id = "layout-toggle", text = layout .. " · F12", height = g.action_height * scale, selected = focus == 1,
+    kit.Button { id = "layout-toggle", text = layout .. " · F12", width = "48%", height = g.action_height * scale,
+        family = t.family, font_size = s.status * scale, color = "onSurface", fill = "surfaceContainerHigh",
+        radius = t.radii.full, padding = gap.sm * scale, selected = focus == 1,
         selected_fill = "surfaceContainerHighest", aria_label = "Keyboard layout " .. layout .. ". Press F12 to switch." },
-    kit.Button { id = "session-picker", text = session .. " · Tab", height = g.action_height * scale, selected = focus == 5,
+    kit.Button { id = "session-picker", text = session .. " · Tab", width = "48%", height = g.action_height * scale,
+        family = t.family, font_size = s.status * scale, color = "onSurface", fill = "surfaceContainerHigh",
+        radius = t.radii.full, padding = gap.sm * scale, selected = focus == 5,
         selected_fill = "surfaceContainerHighest", aria_label = "Session: " .. session .. ". Tab cycles choices." },
 })
 if picker then
@@ -53,9 +59,13 @@ end
 if can_restart or can_power then
     local actions = { id = "power-controls", width = "100%", height = g.action_height * scale,
         align = "center", justify = "center", gap = gap.sm * scale }
-    if can_restart then table.insert(actions, kit.Button { id = "restart", text = "Restart", height = g.action_height * scale,
+    if can_restart then table.insert(actions, kit.Button { id = "restart", text = "Restart", width = "48%",
+        height = g.action_height * scale, family = t.family, font_size = s.status * scale,
+        color = "onSurface", fill = "surfaceContainerHigh", radius = t.radii.full, padding = gap.sm * scale,
         selected = focus == 2, selected_fill = "surfaceContainerHighest" }) end
-    if can_power then table.insert(actions, kit.Button { id = "poweroff", text = "Power off", height = g.action_height * scale,
+    if can_power then table.insert(actions, kit.Button { id = "poweroff", text = "Power off", width = "48%",
+        height = g.action_height * scale, family = t.family, font_size = s.status * scale,
+        color = "onSurface", fill = "surfaceContainerHigh", radius = t.radii.full, padding = gap.sm * scale,
         selected = focus == 3, selected_fill = "surfaceContainerHighest" }) end
     table.insert(controls, ui.Row(actions))
 end

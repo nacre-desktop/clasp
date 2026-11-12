@@ -173,7 +173,7 @@ pub fn check_greeter() -> Result<(), Box<dyn Error>> {
     }
     let mask = "•".repeat(secret.as_bytes().len());
     let states = [
-        ("username", "Username", "", "", "", false),
+        ("username", "Username", "", "Username", "", false),
         ("secret prompt", "alice", "", "Password:", "", false),
         (
             "error",
@@ -191,6 +191,7 @@ pub fn check_greeter() -> Result<(), Box<dyn Error>> {
             "Wayland session\nUnsupported session: missing executable",
             true,
         ),
+        ("power controls", "Username", "", "Username", "", false),
     ];
     for (name, username, visible_text, prompt, status, picker) in states {
         let model = BTreeMap::from([
@@ -212,6 +213,8 @@ pub fn check_greeter() -> Result<(), Box<dyn Error>> {
                 Value::Text("Wayland session\nUnsupported session: missing executable".into()),
             ),
             ("picker".into(), Value::Bool(picker)),
+            ("can_restart".into(), Value::Bool(name == "power controls")),
+            ("can_power".into(), Value::Bool(name == "power controls")),
             ("focus".into(), Value::Number(if picker { 5. } else { 4. })),
         ]);
         let scene = view.render(1280, 960, model)?;
@@ -223,7 +226,9 @@ pub fn check_greeter() -> Result<(), Box<dyn Error>> {
                 _ => None,
             })
             .collect();
-        let pearl = if name == "secret prompt" {
+        let pearl = if name == "username" {
+            "Password"
+        } else if name == "secret prompt" {
             mask.as_str()
         } else if visible_text.is_empty() {
             prompt
@@ -233,6 +238,18 @@ pub fn check_greeter() -> Result<(), Box<dyn Error>> {
         for expected in [
             username,
             pearl,
+            "English (US) · F12",
+            "Wayland session · Tab",
+            if name == "power controls" {
+                "Restart"
+            } else {
+                ""
+            },
+            if name == "power controls" {
+                "Power off"
+            } else {
+                ""
+            },
             status,
             if picker {
                 "Unsupported session: missing executable"

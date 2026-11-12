@@ -107,6 +107,12 @@ impl Client {
     }
 
     pub fn cancel(&mut self) -> io::Result<()> {
+        if self.active_user.is_none() {
+            self.authenticated = false;
+            self.steps = 0;
+            self.pending = None;
+            return Ok(());
+        }
         self.cancel_remote()?;
         self.active_user = None;
         self.authenticated = false;
@@ -272,6 +278,10 @@ impl Client {
             } => {
                 self.authenticated = false;
                 if error_type == "auth_error" {
+                    // greetd 0.10.3 ends this login flow on auth_error; its
+                    // protocol explicitly says cancel_session is unnecessary.
+                    self.active_user = None;
+                    self.steps = 0;
                     self.pending = None;
                     Ok(Event::Denied)
                 } else {
@@ -485,10 +495,13 @@ mod tests {
             assert_eq!(recv(&mut p)["username"], "alice");
             send(
                 &mut p,
+                r#"{"type":"auth_message","auth_message_type":"secret","auth_message":"Password"}"#,
+            );
+            assert_eq!(recv(&mut p)["response"], "wrong");
+            send(
+                &mut p,
                 r#"{"type":"error","error_type":"auth_error","description":"denied"}"#,
             );
-            assert_eq!(recv(&mut p)["type"], "cancel_session");
-            success(&mut p);
             assert_eq!(recv(&mut p)["username"], "alice");
             success(&mut p);
             assert_eq!(recv(&mut p)["type"], "start_session");
@@ -508,7 +521,14 @@ mod tests {
             assert_eq!(recv(&mut p)["username"], "carol");
             success(&mut p);
         });
-        assert_eq!(c.create("alice").unwrap(), Event::Denied);
+        assert_eq!(
+            c.create("alice").unwrap(),
+            Event::Prompt(PromptStyle::Secret, "Password".into())
+        );
+        let mut secret = SecretBuffer::new(16).unwrap();
+        assert!(secret.push_utf8("wrong"));
+        assert_eq!(c.respond(&mut secret).unwrap(), Event::Denied);
+        assert!(secret.as_bytes().is_empty());
         assert_eq!(c.create("alice").unwrap(), Event::Authenticated);
         assert!(!c.start(&["session".into()], &[]).unwrap());
         assert_eq!(
@@ -579,6 +599,18 @@ mod tests {
         c.cancel().unwrap();
         assert!(c.acknowledge().is_err());
         t.join().unwrap();
+    }
+
+    #[test]
+    fn cancel_without_active_session_does_not_send_ipc() {
+        let (mut c, mut peer) = pair();
+        peer.set_nonblocking(true).unwrap();
+        c.cancel().unwrap();
+        let mut byte = [0];
+        assert_eq!(
+            peer.read(&mut byte).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]
