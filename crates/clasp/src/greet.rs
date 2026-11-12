@@ -857,6 +857,34 @@ fn display(text: &str, limit: usize) -> String {
     out
 }
 
+fn system_ui() -> io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let root = std::path::Path::new("/usr/share/clasp");
+    fn check(path: &std::path::Path) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(path)?;
+        if m.uid() != 0 || m.mode() & 0o022 != 0 || m.file_type().is_symlink() {
+            return Err(io::Error::other("untrusted greeter assets"));
+        }
+        if m.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                check(&entry?.path())?;
+            }
+        } else if !m.is_file() {
+            return Err(io::Error::other("invalid greeter asset"));
+        }
+        Ok(())
+    }
+    for path in ["/usr", "/usr/share"] {
+        let m = std::fs::symlink_metadata(path)?;
+        if !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0 {
+            return Err(io::Error::other("untrusted package directory"));
+        }
+    }
+    check(root)?;
+    Ok(root.join("ui"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{cancel_retry, take_retry, text_blocked};
@@ -895,31 +923,4 @@ mod tests {
         assert!(text_blocked(false, true, now, now));
         assert!(!text_blocked(false, false, now, now));
     }
-}
-fn system_ui() -> io::Result<std::path::PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let root = std::path::Path::new("/usr/share/clasp");
-    fn check(path: &std::path::Path) -> io::Result<()> {
-        use std::os::unix::fs::MetadataExt;
-        let m = std::fs::symlink_metadata(path)?;
-        if m.uid() != 0 || m.mode() & 0o022 != 0 || m.file_type().is_symlink() {
-            return Err(io::Error::other("untrusted greeter assets"));
-        }
-        if m.is_dir() {
-            for entry in std::fs::read_dir(path)? {
-                check(&entry?.path())?;
-            }
-        } else if !m.is_file() {
-            return Err(io::Error::other("invalid greeter asset"));
-        }
-        Ok(())
-    }
-    for path in ["/usr", "/usr/share"] {
-        let m = std::fs::symlink_metadata(path)?;
-        if !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0 {
-            return Err(io::Error::other("untrusted package directory"));
-        }
-    }
-    check(root)?;
-    Ok(root.join("ui"))
 }
