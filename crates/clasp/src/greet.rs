@@ -41,6 +41,8 @@ use wayland_client::{
 };
 
 type Reply = (Client, io::Result<Outcome>);
+const EXPIRED_PASSWORD_HINT: &str =
+    "Password expired. Change it on tty2 (Ctrl+Alt+F2).";
 fn take_retry(user: &mut Option<String>, now: Instant, after: Instant) -> Option<String> {
     if now >= after { user.take() } else { None }
 }
@@ -80,6 +82,7 @@ struct App {
     visible: String,
     prompt: String,
     status: String,
+    expired_password: bool,
     style: Option<PromptStyle>,
     focus: u32,
     picker: bool,
@@ -173,6 +176,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         visible: String::new(),
         prompt: "Username".into(),
         status: String::new(),
+        expired_password: false,
         style: None,
         focus: 4,
         picker: false,
@@ -221,6 +225,7 @@ impl App {
     }
     fn cancel(&mut self) {
         self.auth_started = None;
+        self.expired_password = false;
         self.input.clear();
         self.visible.clear();
         self.style = None;
@@ -438,23 +443,35 @@ impl App {
                         self.visible.clear();
                         self.style = Some(style);
                         self.focus = 0;
+                        if style == PromptStyle::Error && expired_password_message(&text) {
+                            self.expired_password = true;
+                        }
                         self.prompt = display(&text, 160);
                         if !retry_prompt {
                             self.status = if matches!(style, PromptStyle::Info | PromptStyle::Error)
                             {
-                                "Enter to acknowledge".into()
+                                if self.expired_password {
+                                    EXPIRED_PASSWORD_HINT.into()
+                                } else {
+                                    "Enter to acknowledge".into()
+                                }
                             } else {
                                 String::new()
                             };
                         }
                     }
                     Ok(Outcome::Auth(Event::Denied)) => {
+                        let expired_password = self.expired_password;
+                        self.expired_password = false;
                         if self.retrying {
                             self.failure();
                         } else {
                             let username = self.username.clone();
                             // auth_error clears greetd's active user, so failure's cancel is local.
                             self.failure();
+                            if expired_password {
+                                self.status = EXPIRED_PASSWORD_HINT.into();
+                            }
                             self.retry_user = (!username.is_empty()).then_some(username);
                         }
                     }
@@ -857,6 +874,15 @@ fn display(text: &str, limit: usize) -> String {
     out
 }
 
+fn expired_password_message(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("password has expired")
+        || text.contains("password expired")
+        || text.contains("password must be changed")
+        || text.contains("change password immediately")
+        || text.contains("change your password immediately")
+}
+
 fn system_ui() -> io::Result<std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let root = std::path::Path::new("/usr/share/clasp");
@@ -887,7 +913,7 @@ fn system_ui() -> io::Result<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cancel_retry, take_retry, text_blocked};
+    use super::{cancel_retry, expired_password_message, take_retry, text_blocked};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -922,5 +948,16 @@ mod tests {
         assert!(text_blocked(true, false, now, now));
         assert!(text_blocked(false, true, now, now));
         assert!(!text_blocked(false, false, now, now));
+    }
+
+    #[test]
+    fn expired_password_hint_matches_pam_wording_without_account_details() {
+        assert!(expired_password_message("Your password has expired."));
+        assert!(expired_password_message(
+            "You are required to change your password immediately (administrator enforced)."
+        ));
+        assert!(expired_password_message("Password must be changed."));
+        assert!(!expired_password_message("Authentication failure"));
+        assert!(!expired_password_message("User alice does not exist"));
     }
 }
