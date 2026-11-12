@@ -41,8 +41,7 @@ use wayland_client::{
 };
 
 type Reply = (Client, io::Result<Outcome>);
-const EXPIRED_PASSWORD_HINT: &str =
-    "Password expired. Change it on tty2 (Ctrl+Alt+F2).";
+const EXPIRED_PASSWORD_HINT: &str = "Password expired. Change it on tty2 (Ctrl+Alt+F2).";
 fn take_retry(user: &mut Option<String>, now: Instant, after: Instant) -> Option<String> {
     if now >= after { user.take() } else { None }
 }
