@@ -41,6 +41,15 @@ use wayland_client::{
 };
 
 type Reply = (Client, io::Result<Outcome>);
+fn take_retry(user: &mut Option<String>, now: Instant, after: Instant) -> Option<String> {
+    if now >= after { user.take() } else { None }
+}
+fn cancel_retry(user: &mut Option<String>) {
+    *user = None;
+}
+fn text_blocked(busy: bool, retry_scheduled: bool, now: Instant, retry_after: Instant) -> bool {
+    busy || retry_scheduled || now < retry_after
+}
 enum Outcome {
     Auth(Event),
     Started(bool),
@@ -82,6 +91,8 @@ struct App {
     cancelling: bool,
     remote_cancel: Option<Receiver<io::Result<()>>>,
     retry: Instant,
+    retry_user: Option<String>,
+    retrying: bool,
     auth_started: Option<Instant>,
     power_caps: Receiver<(bool, bool)>,
     can_power: (bool, bool),
@@ -173,6 +184,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         cancelling: false,
         remote_cancel: None,
         retry: now,
+        retry_user: None,
+        retrying: false,
         auth_started: None,
         power_caps: crate::power::capabilities(),
         can_power: (false, false),
@@ -236,6 +249,8 @@ impl App {
     }
     fn failure(&mut self) {
         self.launching = false;
+        cancel_retry(&mut self.retry_user);
+        self.retrying = false;
         self.cancel();
         self.retry = Instant::now() + Duration::from_secs(1);
         self.status = "Login failed. Check your details and try again.".into();
@@ -246,8 +261,19 @@ impl App {
         if self.launching {
             return;
         }
+        if text_blocked(
+            self.busy(),
+            self.retry_user.is_some(),
+            Instant::now(),
+            self.retry,
+        ) && matches!(key, Key::Character(_) | Key::Backspace)
+        {
+            return;
+        }
         match key {
             Key::Escape => {
+                cancel_retry(&mut self.retry_user);
+                self.retrying = false;
                 self.cancel();
                 self.status.clear();
             }
@@ -344,7 +370,9 @@ impl App {
                     self.visible.push(ch);
                 }
             }
-            Key::Enter if !self.busy() && Instant::now() >= self.retry => {
+            Key::Enter
+                if !self.busy() && self.retry_user.is_none() && Instant::now() >= self.retry =>
+            {
                 if self.focus == 4 && !self.username.is_empty() {
                     if self
                         .sessions
@@ -404,16 +432,31 @@ impl App {
             if !self.cancelling {
                 match result {
                     Ok(Outcome::Auth(Event::Prompt(style, text))) => {
+                        let retry_prompt = self.retrying;
+                        self.retrying = false;
                         self.input.clear();
                         self.visible.clear();
                         self.style = Some(style);
                         self.focus = 0;
                         self.prompt = display(&text, 160);
-                        self.status = if matches!(style, PromptStyle::Info | PromptStyle::Error) {
-                            "Enter to acknowledge".into()
+                        if !retry_prompt {
+                            self.status = if matches!(style, PromptStyle::Info | PromptStyle::Error)
+                            {
+                                "Enter to acknowledge".into()
+                            } else {
+                                String::new()
+                            };
+                        }
+                    }
+                    Ok(Outcome::Auth(Event::Denied)) => {
+                        if self.retrying {
+                            self.failure();
                         } else {
-                            String::new()
-                        };
+                            let username = self.username.clone();
+                            // auth_error clears greetd's active user, so failure's cancel is local.
+                            self.failure();
+                            self.retry_user = (!username.is_empty()).then_some(username);
+                        }
                     }
                     Ok(Outcome::Auth(Event::Authenticated)) => {
                         self.input.clear();
@@ -452,6 +495,13 @@ impl App {
         }
         if self.cancelling && self.pending.is_none() && self.remote_cancel.is_none() {
             self.cancelling = false;
+        }
+        if !self.busy()
+            && let Some(username) = take_retry(&mut self.retry_user, Instant::now(), self.retry)
+        {
+            self.retrying = true;
+            self.auth_started = Some(Instant::now());
+            self.request(move |c| c.create(&username).map(Outcome::Auth));
         }
         if self.close_requested && !self.busy() {
             self.exit = true;
@@ -805,6 +855,46 @@ fn display(text: &str, limit: usize) -> String {
         out.push(ch);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cancel_retry, take_retry, text_blocked};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn retry_waits_then_yields_the_same_user_once() {
+        let after = Instant::now() + Duration::from_secs(1);
+        let mut user = Some("alice".to_owned());
+        assert_eq!(
+            take_retry(&mut user, after - Duration::from_millis(1), after),
+            None
+        );
+        assert_eq!(take_retry(&mut user, after, after), Some("alice".into()));
+        assert_eq!(take_retry(&mut user, after, after), None);
+    }
+
+    #[test]
+    fn escape_cancels_scheduled_retry() {
+        let after = Instant::now();
+        let mut user = Some("alice".to_owned());
+        cancel_retry(&mut user);
+        assert_eq!(take_retry(&mut user, after, after), None);
+    }
+
+    #[test]
+    fn text_is_blocked_during_backoff_or_pending_request() {
+        let now = Instant::now();
+        assert!(text_blocked(
+            false,
+            false,
+            now,
+            now + Duration::from_secs(1)
+        ));
+        assert!(text_blocked(true, false, now, now));
+        assert!(text_blocked(false, true, now, now));
+        assert!(!text_blocked(false, false, now, now));
+    }
 }
 fn system_ui() -> io::Result<std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
