@@ -209,6 +209,7 @@ pub fn check_greeter() -> Result<(), Box<dyn Error>> {
             ("prompt".into(), Value::Text(prompt.into())),
             ("status".into(), Value::Text(status.into())),
             ("session_name".into(), Value::Text("Wayland session".into())),
+            ("layout_count".into(), Value::Number(2.)),
             (
                 "session_list".into(),
                 Value::Text("Wayland session\nUnsupported session: missing executable".into()),
