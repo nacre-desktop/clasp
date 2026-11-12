@@ -9,7 +9,7 @@ return {
     radii = kit.tokens.radii,
     size = {
         hour = 68,
-        minute = 32,
+        minute = 34,
         period = 17,
         date = 13,
         body = 16,
@@ -24,6 +24,8 @@ return {
         clock_top = 0.115,
         clock_height = 0.28,
         minute_stack_y_offset = 9,
+        clock_text_shadow_blur = 1,
+        clock_text_shadow_alpha = 0.8,
         compact_clock_top = 0.04,
         compact_clock_height = 0.32,
         auth_bottom = 0.07,
