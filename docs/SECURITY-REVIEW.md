@@ -107,6 +107,12 @@ an inbox for UID 1001 owned by UID 1000 (it keeps `ready`, so its path unit re-f
 start limit stopped it). The kernel refused a hard link to `/etc/shadow`. `systemd-analyze
 security`: 1.2 OK.
 
+C0027 VM (same guest, `clasp-0.1.0.r51.g0b75bdd0-1`): the 1280x800 export reached the greeter (four quadrant
+colours read back from root `grim`); a 8000x8000 image exported with root (`export-appearance`, uid 0,
+CapEff 0xc2) as the parent of `decode-appearance` (uid/gid 1000, CapEff 0), sampled from `/proc`; setuid drop
+worked (no EPERM, `SystemCallFilter` lists `setuid`/`setgid`). Symlinks, root-owned file, FIFO, malformed and
+16000x16000 PNG, bad palette colour and the foreign inbox were all rejected with `current` unchanged. `systemd-analyze security`: 1.6 OK.
+
 ## Residual risks and what still needs the physical desktop
 
 - Three abandoned greeter logins within `unlock_time` lock the account (finding 3).
