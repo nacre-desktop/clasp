@@ -26,7 +26,7 @@ JSON; any compositor that implements `ext-session-lock-v1` can use the lock.
 - **Fail closed.** `--wait-ready` returns only after the compositor reports
   `locked`; a timeout, refusal or disconnect is a failure, never an unlocked
   screen. Suspend hooks can wait on it.
-- **No surprises.** Core dumps off, refuses to run as root, no network, no
+- **No surprises.** Core dumps off, the UI refuses to run as root, no network, no
   home-directory reads in greeter mode.
 
 ## Install

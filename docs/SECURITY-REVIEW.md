@@ -89,6 +89,24 @@ one failed root-side `login`, then reset. Locked with `loginctl lock-session`, k
 pam_echo line before the password: two bare Enters started no worker (strace: no `execve`), the
 password after the info message unlocked. No stock module asks a visible first prompt; the unit test covers it.
 
+## Appearance writer (C0021)
+
+2026-11-13 · Own review of Clasp's first root-run code: `export.rs`, the `appearance.rs` helpers it
+shares with the greeter, and `packaging/arch/clasp-appearance@.{path,service}`.
+
+| # | Severity | Where | Impact | Resolution |
+|---|---|---|---|---|
+| 9 | Low | `export.rs` decode step, `clasp-appearance@.service` | Root parses bytes a permitted user chose. Names cannot redirect it: every open is directory-relative `O_NOFOLLOW` below a root-owned `/var/lib/clasp` and UID's own inbox; a staged file must be a regular file owned by UID, so a hard link to another owner's file fails even without `protected_hardlinks`; it writes only below root-owned `appearance/`. What remains is the parser: a memory-safety bug in PNG decoding would run as root with `CAP_DAC_OVERRIDE` and could read any file and publish it as the login image. `png`, `fdeflate` and `miniz_oxide` `forbid(unsafe_code)`; decoding has the greeter's limits (16384 px a side, 64 MP, 512 MiB); the unit keeps only `CAP_DAC_OVERRIDE` with `ProtectSystem=strict` (only `/var/lib/clasp` writable), no network or devices, a syscall filter, 1 GiB and 2 min. A user may FUSE-mount over their own inbox: root then gets `EACCES`, or with `allow_root` only data that user can read, and a stalled read ends at the timeout. Export is granted per user (inbox plus enabled instance); the last export wins for every greeter; five failures in 10 s stop only that user's path unit. | Accepted for M3. To take root out of decoding, split it into an unprivileged step (e.g. a `DynamicUser=` helper returning pixels over a pipe) at the cost of a second process. |
+
+VM (dev-1 Arch guest, systemd 262.2, greetd 0.10.3, cage 0.3.1, `clasp-0.1.0.r42.g2f0bbf0e-1` built
+from 2f0bbf0): a pair staged by UID 1000 was exported about 1 s after `ready`, and after a greetd
+restart the greeter showed that wallpaper and palette (root `grim` on Cage's socket); the input's
+`tEXt` chunk was gone. Rejected with `current` unchanged and no export file equal to `/etc/shadow`:
+`wallpaper.png` or `palette.json` symlinked to `/etc/shadow`, a root-owned staged file, a FIFO, and
+an inbox for UID 1001 owned by UID 1000 (it keeps `ready`, so its path unit re-fired until systemd's
+start limit stopped it). The kernel refused a hard link to `/etc/shadow`. `systemd-analyze
+security`: 1.2 OK.
+
 ## Residual risks and what still needs the physical desktop
 
 - Three abandoned greeter logins within `unlock_time` lock the account (finding 3).

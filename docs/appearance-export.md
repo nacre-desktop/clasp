@@ -60,17 +60,57 @@ either file. It must not fall back to a home-directory path in greeter mode.
 
 ## Atomic updates
 
-Nacre writes a new pair into a private staging directory on the same filesystem,
-validates both files, flushes them, and renames the directory to its content
-digest. It then creates a temporary `current` symlink and atomically renames it
-over the old link. Clasp opens the selected generation once and keeps that
-snapshot for the lock lifetime, so a wallpaper change cannot mix an image and
-palette from different updates. Failed writes leave the previous generation
-selected. A privileged narrow writer must own the system target; the exporter
-and privileged writer are M1 work and are not installed by M0.
+The [writer](#writer) builds each generation in a staging directory on the same
+filesystem, flushes it, and renames it to its content digest. It then creates a
+temporary `current` symlink and atomically renames it over the old link. Clasp
+opens the selected generation once and keeps that snapshot for the lock lifetime,
+so a wallpaper change cannot mix an image and palette from different updates.
+Failed writes leave the previous generation selected. Only the privileged narrow
+writer below writes the system target.
 
 Lock mode may use a private user snapshot before M1 exists. Its wallpaper is
 decoration over Clasp's already opaque frame: it never gates `locked`
 readiness, has a safe opaque first frame, and is omitted if it cannot be
 validated. Blur/sharp transitions also never expose desktop pixels; reduced
 motion selects a static image state.
+
+## Writer
+
+`clasp export-appearance UID` runs as root only from `clasp-appearance@UID.service`,
+started by `clasp-appearance@UID.path` when `/var/lib/clasp/inbox/UID/ready` appears.
+The package installs both units and root-owned 0755
+`/var/lib/clasp/{inbox,appearance/generations}`, and enables nothing. Letting a user
+export is one owner step per user (M3):
+
+```sh
+sudo install -d -m 700 -o "$USER" -g "$(id -gn)" /var/lib/clasp/inbox/$(id -u)
+sudo systemctl enable --now clasp-appearance@$(id -u).path
+```
+
+**Trust.** `/var/lib/clasp` and `inbox` are root-owned, `inbox/UID` is a real directory
+owned by UID, none group- or world-writable. Every component is opened
+directory-relative with `O_NOFOLLOW`; each staged name must be a regular file owned by
+UID without group/other write and within the size limit by `fstat`, before any read.
+`ready` is removed first and both staged names after reading, accepted or not
+(`unlinkat` removes a link, never its target). The palette passes the greeter's own
+validation; the PNG passes the greeter's decoder and limits and is re-encoded as a new
+8-bit RGB/RGBA PNG (IHDR, IDAT, IEND only): only pixels cross, and the digest covers them.
+
+**Publish and failure.** Under an exclusive `flock` on `generations/` (users take turns;
+the last export wins for every greeter), the writer fills and fsyncs
+`generations/.staging`, renames it to the digest, then renames a new `.current` link over
+`current`. It reuses an existing generation and keeps `current` plus the two newest older
+ones. A failure before that rename leaves `current` untouched; the next run clears a
+leftover `.staging`. The journal gets `exported <digest>` or `rejected: <reason>` (fixed
+text, never staged bytes). The service has `ProtectSystem=strict`,
+`ReadWritePaths=/var/lib/clasp`, only `CAP_DAC_OVERRIDE` (to read the 0700 inbox),
+`NoNewPrivileges`, `PrivateNetwork`, a syscall filter, 1 GiB and 2 min. Five runs in 10 s
+(an unsafe inbox keeps `ready`, so it gets there at once) stop that user's path unit until
+`systemctl reset-failed`; other users are unaffected.
+
+**Nacre's job** (plan for Shell/Release): when the lock wallpaper (N0213) or palette
+changes, copy the resolved static RGB/RGBA PNG and Orient palette in, `ready` last:
+
+```sh
+d=/var/lib/clasp/inbox/$(id -u); [ -d "$d" ] && install -m 644 "$png" "$d/wallpaper.png" && install -m 644 "$palette" "$d/palette.json" && : > "$d/ready"
+```
