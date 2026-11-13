@@ -142,3 +142,29 @@ time/binary size: measure); greeter audio/user-bus plumbing is distribution work
 the greeter half; count announcements are a deliberate, visible-equivalent length leak (owner
 call); Orca remains command-less on these compositors until one implements the a11y manager
 protocol, so a default-adoption bar (DESIGN.md §9 M4) also needs that compositor work.
+
+## 5. Implemented (C0023, 2026-11-13)
+
+Shipped: `crates/clasp/src/a11y.rs` on `accesskit` 0.25.1 + `accesskit_unix` 0.24.0 (67 new crates,
+zbus 5). After each committed scene `A11y::publish` patches Bead's tree by node id: root "Screen
+locked"/"Login"; password pearl `PasswordInput`, label = prompt, description "N characters", Focus
+only, no value or text runs; user name and visible prompts `TextInput` with public text; `tree.focus`
+follows Clasp. `Key::Focus` serves Tab and AT Focus/Click (Click never reaches a text pearl; SetValue
+and all else is dropped). Kill switch `--no-accessibility` / `CLASP_NO_ACCESSIBILITY=1`; no session
+bus, no zbus thread. Live `Status` nodes: state greeting (after accesskit's initial tree, which emits
+no events), count per character or Backspace ("5", "empty"), an echo-on field's typed character,
+Caps Lock, layout, session "n of m", status (assertive); Orca speaks focus moves itself. Release
+`lto = "fat"`: thin LTO with one codegen unit left an `accesskit_consumer` symbol undefined.
+VM (dev-1 Arch, niri 26.04, at-spi2-core 2.62.1, Orca 51.1, package of the code commit, QEMU sendkey
+0.8 s, wrong then right): a11y-bus `dbus-monitor` and Orca's debug log hold no canary, bullet,
+password letter or SetValue/SetTextContents/InsertText. Lock announcements in order: "Screen locked.
+Password, password field", layout, 1…8, "Authentication failed. Try again.", Caps on/off, layouts,
+1 2 1 "empty", 1…9, unlock. Atspi: `password text` with `Accessible`+`Component` only, "1
+characters", no EditableText anywhere; AT Click and Focus work. `IsEnabled=false`: no Clasp name on
+the a11y bus; kill switches: no session-bus connection; lock and unlock unchanged. Greeter (greetd
+0.10.3, Cage 0.3.1) has a logind session, `XDG_RUNTIME_DIR`, user and a11y bus; Orca runs from
+`command = "cage -s -m last -- sh -c 'HOME=<writable> orca --replace & exec clasp greet'"` and spoke
+"Login. User name, text field", the user name, password counts and the failure.
+Open: Orca speaks counts twice ("2", "2 characters"); greeter audio unverified; Orca is command-less
+without `org.freedesktop.a11y.Manager`; no power buttons in the VM; after a failed greeter login the
+VM's greetd started no new session (focus back on the user name); retry code untouched, undiagnosed.
