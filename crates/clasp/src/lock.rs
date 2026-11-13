@@ -213,6 +213,9 @@ impl App {
             output.dirty = true;
         }
     }
+    fn healthy(&self) -> bool {
+        !self.surfaces.is_empty() && self.surfaces.iter().all(|s| s.healthy)
+    }
     fn cancel(&mut self) {
         self.secret.clear();
         self.attempt = None;
@@ -266,26 +269,40 @@ impl App {
                     k.switch_layout();
                 }
             }
-            Key::Backspace if self.focus == 0 => {
+            Key::Backspace
+                if self.focus == 0 && self.attempt.as_ref().is_none_or(|a| a.waiting) =>
+            {
                 self.secret.backspace();
                 if let Some(k) = &mut self.keyboard {
                     k.reset();
                 }
             }
             Key::Character(codepoint)
-                if self.focus == 0 && self.attempt.as_ref().is_some_and(|a| a.waiting) =>
+                if self.focus == 0 && self.attempt.as_ref().is_none_or(|a| a.waiting) =>
             {
                 self.secret.push_codepoint(codepoint);
                 self.last_input = Instant::now();
             }
             Key::Enter if self.focus == 0 => {
-                if self.attempt.as_ref().is_some_and(|attempt| attempt.waiting) {
-                    eprintln!("clasp: auth_response_submitted");
-                }
-                if let Some(attempt) = &mut self.attempt
-                    && attempt.respond(&mut self.secret).is_err()
-                {
-                    self.failure();
+                if let Some(attempt) = &mut self.attempt {
+                    if attempt.waiting {
+                        eprintln!("clasp: auth_response_submitted");
+                        if attempt.respond(&mut self.secret).is_err() {
+                            self.failure();
+                        }
+                    }
+                } else if submit_starts_attempt(
+                    self.secret.as_bytes().len(),
+                    self.healthy(),
+                    Instant::now() >= self.retry,
+                ) {
+                    match Attempt::start() {
+                        Ok(mut attempt) => {
+                            attempt.prefilled = true;
+                            self.attempt = Some(attempt);
+                        }
+                        Err(_) => self.failure(),
+                    }
                 }
             }
             Key::Enter if self.focus == 1 => {
@@ -375,18 +392,12 @@ impl App {
             self.last_clock = now;
             self.dirty();
         }
-        let healthy = !self.surfaces.is_empty() && self.surfaces.iter().all(|s| s.healthy);
-        if self.locked && healthy && self.attempt.is_none() && now >= self.retry {
-            match Attempt::start() {
-                Ok(attempt) => self.attempt = Some(attempt),
-                Err(_) => self.failure(),
-            }
-        }
+        let healthy = self.healthy();
         while let Some(event) = self.attempt.as_mut().and_then(Attempt::poll) {
             match event {
                 Ok(WorkerEvent::Prompt(style, text)) => {
-                    self.secret.clear();
-                    if matches!(style, PromptStyle::Secret | PromptStyle::Visible) {
+                    let answerable = matches!(style, PromptStyle::Secret | PromptStyle::Visible);
+                    if answerable {
                         eprintln!("clasp: auth_prompt");
                         self.prompt = String::from_utf8_lossy(&text)
                             .chars()
@@ -395,6 +406,26 @@ impl App {
                             .collect();
                     }
                     // Info/error payloads are neither logged nor retained.
+                    let Some(attempt) = self.attempt.as_mut() else {
+                        break;
+                    };
+                    if attempt.prefilled && style == PromptStyle::Secret {
+                        // Focus or layout changes clear the buffer; never send it empty.
+                        if self.secret.as_bytes().is_empty() {
+                            self.cancel();
+                            break;
+                        }
+                        attempt.prefilled = false;
+                        eprintln!("clasp: auth_response_submitted");
+                        if attempt.respond(&mut self.secret).is_err() {
+                            self.failure();
+                            break;
+                        }
+                    } else if !attempt.prefilled || answerable {
+                        // A visible prompt (user name, OTP) never receives the typed password.
+                        attempt.prefilled = false;
+                        self.secret.clear();
+                    }
                     self.dirty();
                 }
                 Ok(WorkerEvent::Finished(0)) if self.locked && healthy => {
@@ -546,6 +577,14 @@ impl App {
         output.healthy = rendered.is_ok();
         rendered
     }
+}
+
+/// A PAM transaction starts only on a deliberate non-empty submit while the
+/// lock is healthy and not backing off, never at lock time or on a bare Enter:
+/// an unanswered conversation times out as a failure that pam_faillock counts
+/// against the account.
+fn submit_starts_attempt(secret_len: usize, healthy: bool, backoff_over: bool) -> bool {
+    secret_len > 0 && healthy && backoff_over
 }
 
 pub fn clock() -> (String, String, String, String) {
@@ -799,3 +838,18 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> 
 }
 smithay_client_toolkit::delegate_registry!(App);
 smithay_client_toolkit::delegate_dispatch2!(App);
+
+#[cfg(test)]
+mod tests {
+    use super::submit_starts_attempt;
+
+    #[test]
+    fn pam_starts_only_on_a_non_empty_submit_while_healthy() {
+        // Regression: the worker used to start at `locked`, so an idle lock
+        // screen produced a PAM_CONV_ERR every 60 s that pam_faillock counted.
+        assert!(!submit_starts_attempt(0, true, true));
+        assert!(!submit_starts_attempt(8, false, true));
+        assert!(!submit_starts_attempt(8, true, false));
+        assert!(submit_starts_attempt(1, true, true));
+    }
+}

@@ -23,6 +23,8 @@ pub struct Attempt {
     reader: Option<JoinHandle<()>>,
     started: Instant,
     pub waiting: bool,
+    /// The caller's secret buffer already answers the first secret prompt.
+    pub prefilled: bool,
 }
 
 impl Attempt {
@@ -82,6 +84,7 @@ impl Attempt {
             reader: Some(reader),
             started: Instant::now(),
             waiting: false,
+            prefilled: false,
         })
     }
     pub fn poll(&mut self) -> Option<io::Result<WorkerEvent>> {
