@@ -474,6 +474,8 @@ interpolated there. See [greetd(5)](https://man.archlinux.org/man/greetd.5.en).
 
 ### Future authorized transition procedure
 
+The VM-rehearsed commands in [M3](M3.md) supersede the steps below where they differ.
+
 These are planned operator steps for M3 after VM/M2 acceptance, not commands
 executed by D1. Package paths below denote the locally reviewed future artifacts.
 Do not install unpublished/unreviewed packages just to follow this document.

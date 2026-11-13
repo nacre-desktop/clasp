@@ -1,5 +1,5 @@
 #%PAM-1.0
 # Clasp lock screen: re-authenticate the logged-in user. No session stage.
+# Unprivileged pam_unix logs "account: setuid failed" on Arch; the check still passes (docs/M3.md).
 auth     required  pam_unix.so
-# pam_unix's account check fails unprivileged on Arch ("setuid failed"); see docs/M3.md.
-account  required  pam_permit.so
+account  required  pam_unix.so

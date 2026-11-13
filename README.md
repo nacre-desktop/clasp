@@ -5,8 +5,9 @@ Clasp is Nacre's Rust/Bead/Luau authentication application, licensed
 exact revision. `clasp greet` adds experimental greetd login; see [M1](docs/M1.md).
 
 **M0 is experimental and restricted to disposable/private sessions.** Read the
-[acceptance record](docs/M0.md) before running it. No installer, PAM policy,
-idle integration or display-manager switch is supplied.
+[acceptance record](docs/M0.md) before running it. The local Arch package
+(`packaging/arch`, never published) supplies the lock PAM policy and examples but
+enables or switches nothing; the adoption plan is [M3](docs/M3.md).
 
 Build/check in an Ubuntu 24.04 container with Rust 1.99, a C compiler,
 pkg-config, Wayland, xkbcommon, fontconfig and PAM development libraries:
@@ -59,6 +60,7 @@ Install the IBM Plex Sans font through the system's font package for the intende
 typography; the font resolver falls back when unavailable.
 
 - [Design](docs/DESIGN.md): architecture, recovery and M0–M4 gates.
+- [M3 package and adoption plan](docs/M3.md): switch, rollback and trust period.
 - [Owner decisions](docs/OPEN-QUESTIONS.md).
 - [M1 appearance export contract](docs/appearance-export.md); reader implemented, exporter deferred.
 
