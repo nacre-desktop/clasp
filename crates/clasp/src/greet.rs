@@ -34,6 +34,7 @@ use std::{
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
+use zeroize::{Zeroize, Zeroizing};
 
 use wayland_client::{
     Connection, QueueHandle, WEnum,
@@ -60,6 +61,22 @@ fn cancel_retry(user: &mut Option<String>) {
 }
 fn text_blocked(busy: bool, retry_scheduled: bool, now: Instant, retry_after: Instant) -> bool {
     busy || retry_scheduled || now < retry_after
+}
+// Echo-on answers (user names, OTPs) are mirrored for display only. The cap plus one 4-byte char
+// fits the preallocation, so typing never reallocates and leaves no unwiped copy behind.
+const VISIBLE_MAX: usize = 508;
+fn visible_answer() -> Zeroizing<String> {
+    Zeroizing::new(String::with_capacity(VISIBLE_MAX + 4))
+}
+// Clear (Tab, layout, new prompt, focus loss) and cancel.
+fn wipe_answer(input: &mut SecretBuffer, visible: &mut String) {
+    input.clear();
+    visible.zeroize();
+}
+fn submit_answer(input: &mut SecretBuffer, visible: &mut String) -> io::Result<SecretBuffer> {
+    let answer = std::mem::replace(input, SecretBuffer::new(1024)?);
+    visible.zeroize();
+    Ok(answer)
 }
 enum Outcome {
     Auth(Event),
@@ -88,7 +105,7 @@ struct App {
     keyboard: Option<Keyboard>,
     input: SecretBuffer,
     username: String,
-    visible: String,
+    visible: Zeroizing<String>,
     prompt: String,
     status: String,
     expired_password: bool,
@@ -183,7 +200,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         keyboard: None,
         input: SecretBuffer::new(1024)?,
         username: String::new(),
-        visible: String::new(),
+        visible: visible_answer(),
         prompt: "Username".into(),
         status: String::new(),
         expired_password: false,
@@ -242,8 +259,7 @@ impl App {
     fn cancel(&mut self) {
         self.auth_started = None;
         self.expired_password = false;
-        self.input.clear();
-        self.visible.clear();
+        wipe_answer(&mut self.input, &mut self.visible);
         self.style = None;
         self.prompt = "Username".into();
         self.focus = 4;
@@ -307,8 +323,7 @@ impl App {
                 }
             }
             Key::Tab(reverse) => {
-                self.input.clear();
-                self.visible.clear();
+                wipe_answer(&mut self.input, &mut self.visible);
                 self.confirm = None;
                 loop {
                     self.focus = (self.focus + if reverse { 5 } else { 1 }) % 6;
@@ -323,8 +338,7 @@ impl App {
                 }
             }
             Key::Layout => {
-                self.input.clear();
-                self.visible.clear();
+                wipe_answer(&mut self.input, &mut self.visible);
                 if let Some(k) = &mut self.keyboard {
                     k.switch_layout();
                 }
@@ -344,8 +358,7 @@ impl App {
                 self.focus = 5;
             }
             Key::Enter if self.focus == 1 => {
-                self.input.clear();
-                self.visible.clear();
+                wipe_answer(&mut self.input, &mut self.visible);
                 if let Some(k) = &mut self.keyboard {
                     k.switch_layout();
                 }
@@ -385,7 +398,8 @@ impl App {
                     }
                 } else if self.focus == 0
                     && matches!(self.style, Some(PromptStyle::Secret | PromptStyle::Visible))
-                    && (self.style != Some(PromptStyle::Visible) || self.visible.len() < 508)
+                    && (self.style != Some(PromptStyle::Visible)
+                        || self.visible.len() < VISIBLE_MAX)
                     && self.input.push_codepoint(codepoint)
                     && self.style == Some(PromptStyle::Visible)
                     && let Some(ch) = char::from_u32(codepoint)
@@ -415,9 +429,8 @@ impl App {
                             self.request(|c| c.acknowledge().map(Outcome::Auth))
                         }
                         Some(PromptStyle::Secret | PromptStyle::Visible) => {
-                            if let Ok(replacement) = SecretBuffer::new(1024) {
-                                let mut input = std::mem::replace(&mut self.input, replacement);
-                                self.visible.clear();
+                            if let Ok(mut input) = submit_answer(&mut self.input, &mut self.visible)
+                            {
                                 self.request(move |c| c.respond(&mut input).map(Outcome::Auth));
                             } else {
                                 self.failure();
@@ -457,8 +470,7 @@ impl App {
                     Ok(Outcome::Auth(Event::Prompt(style, text))) => {
                         let retry_prompt = self.retrying;
                         self.retrying = false;
-                        self.input.clear();
-                        self.visible.clear();
+                        wipe_answer(&mut self.input, &mut self.visible);
                         self.style = Some(style);
                         self.focus = 0;
                         if style == PromptStyle::Error && expired_password_message(&text) {
@@ -573,7 +585,10 @@ impl App {
             ("period".into(), Value::Text(period)),
             ("date".into(), Value::Text(date)),
             ("username".into(), Value::Text(self.username.clone())),
-            ("visible_text".into(), Value::Text(self.visible.clone())),
+            (
+                "visible_text".into(),
+                Value::Text(self.visible.as_str().into()),
+            ),
             ("prompt".into(), Value::Text(self.prompt.clone())),
             ("status".into(), Value::Text(self.status.clone())),
             ("focus".into(), Value::Number(self.focus as f64)),
@@ -856,8 +871,7 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> 
                 app.keyboard = Keyboard::new(fd, size).ok();
             }
             wl_keyboard::Event::Leave { .. } => {
-                app.input.clear();
-                app.visible.clear();
+                wipe_answer(&mut app.input, &mut app.visible);
                 if let Some(k) = &mut app.keyboard {
                     k.reset();
                 }
@@ -941,7 +955,11 @@ fn system_ui() -> io::Result<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cancel_retry, expired_password_message, take_retry, text_blocked};
+    use super::{
+        VISIBLE_MAX, cancel_retry, expired_password_message, submit_answer, take_retry,
+        text_blocked, visible_answer, wipe_answer,
+    };
+    use crate::secret::SecretBuffer;
     use std::{
         fs,
         process::Command,
@@ -980,6 +998,39 @@ mod tests {
         assert!(text_blocked(true, false, now, now));
         assert!(text_blocked(false, true, now, now));
         assert!(!text_blocked(false, false, now, now));
+    }
+
+    #[test]
+    fn visible_answer_is_wiped_in_place_on_clear_cancel_and_submit() {
+        let mut input = SecretBuffer::new(1024).unwrap();
+        let mut visible = visible_answer();
+        let home = (visible.as_ptr(), visible.capacity());
+        // The key handler's push path, up to the cap with 4-byte chars, then a backspace.
+        let fill = |input: &mut SecretBuffer, visible: &mut String| {
+            for ch in std::iter::once('a').chain(std::iter::repeat('😀')) {
+                if visible.len() >= VISIBLE_MAX {
+                    break;
+                }
+                assert!(input.push_codepoint(ch.into()));
+                visible.push(ch);
+            }
+            visible.pop();
+            input.backspace();
+        };
+        // Whole allocation, including the popped char now in spare capacity.
+        let zeroed = |visible: &String| {
+            unsafe { std::slice::from_raw_parts(visible.as_ptr(), visible.capacity()) }
+                .iter()
+                .all(|b| *b == 0)
+        };
+        fill(&mut input, &mut visible);
+        wipe_answer(&mut input, &mut visible);
+        assert!(visible.is_empty() && input.as_bytes().is_empty() && zeroed(&visible));
+        fill(&mut input, &mut visible);
+        let answer = submit_answer(&mut input, &mut visible).unwrap();
+        assert!(answer.as_bytes().starts_with(b"a\xf0\x9f\x98\x80"));
+        assert!(visible.is_empty() && input.as_bytes().is_empty() && zeroed(&visible));
+        assert_eq!((visible.as_ptr(), visible.capacity()), home);
     }
 
     #[test]
