@@ -2,29 +2,162 @@
 //! `clasp export-appearance UID`, run as root by `clasp-appearance@UID.service`: turns
 //! the pair UID staged in /var/lib/clasp/inbox/UID into a login appearance generation
 //! (docs/appearance-export.md, Writer). Reads only that inbox, writes only below
-//! /var/lib/clasp/appearance, and never follows a name the user controls.
+//! /var/lib/clasp/appearance, and never follows a name the user controls. Root never
+//! decodes the staged bytes: `clasp decode-appearance`, a child running as UID, reads the
+//! pair and returns a fixed raw frame (header, pixels, palette) over a pipe.
 use crate::appearance::{
     decode_export_png, open_path_dir, openat_file, read_export_file, system_dir,
     validate_export_palette,
 };
+use image::DynamicImage;
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{CStr, CString},
     fs::{File, Permissions},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::fs::{MetadataExt, PermissionsExt},
+        unix::{
+            fs::{MetadataExt, PermissionsExt},
+            process::CommandExt,
+        },
     },
     path::PathBuf,
+    process::{Command, Stdio},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DIR: i32 = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 const WALLPAPER_LIMIT: u64 = 128 * 1024 * 1024;
+const PALETTE_LIMIT: u32 = 65536;
+/// Raw frame: magic, then little-endian u32 width, height, channels (3 or 4) and palette
+/// length, then exactly width × height × channels pixel bytes and the palette bytes.
+const RAW_MAGIC: &[u8; 8] = b"CLASPRAW";
+/// The decode child reads the inbox from descriptor 3 and writes the frame to 4.
+const INBOX_FD: i32 = 3;
+const FRAME_FD: i32 = 4;
 
 pub fn run(uid: u32) -> Result<String> {
     export(&system_dir()?, uid, 0)
+}
+
+/// `clasp decode-appearance`: the unprivileged step, started only by [`export`].
+pub fn decode() -> Result<()> {
+    for fd in [INBOX_FD, FRAME_FD] {
+        if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+            return Err("missing descriptor".into());
+        }
+    }
+    decode_step(INBOX_FD, &mut unsafe { File::from_raw_fd(FRAME_FD) })
+}
+
+/// Reads the pair as the inbox owner (our own uid after the drop) and writes the raw frame.
+fn decode_step(inbox: i32, frame: &mut impl Write) -> Result<()> {
+    let uid = unsafe { libc::geteuid() };
+    let palette = read_export_file(inbox, c"palette.json", u64::from(PALETTE_LIMIT), uid)
+        .map_err(|_| "missing or unsafe staged palette.json")?;
+    validate_export_palette(&palette).map_err(|_| "invalid palette")?;
+    let wallpaper = read_export_file(inbox, c"wallpaper.png", WALLPAPER_LIMIT, uid)
+        .map_err(|_| "missing or unsafe staged wallpaper.png")?;
+    // The staged bytes are freed once decoded (peak memory stays under the unit's cap).
+    let image = decode_export_png(&wallpaper).map_err(|_| "invalid wallpaper")?;
+    drop(wallpaper);
+    let (width, height) = (image.width(), image.height());
+    let (channels, pixels) = if image.color().has_alpha() {
+        (4, image.into_rgba8().into_raw())
+    } else {
+        (3, image.into_rgb8().into_raw())
+    };
+    frame.write_all(RAW_MAGIC)?;
+    for field in [width, height, channels, palette.len() as u32] {
+        frame.write_all(&field.to_le_bytes())?;
+    }
+    frame.write_all(&pixels)?;
+    frame.write_all(&palette)?;
+    Ok(frame.flush()?)
+}
+
+/// The only parser root runs on the child's output: fixed header, exact byte counts, EOF.
+fn read_frame(frame: &mut impl Read) -> Result<(DynamicImage, Vec<u8>)> {
+    let mut header = [0; 24];
+    frame.read_exact(&mut header)?;
+    let field = |i: usize| u32::from_le_bytes(header[8 + 4 * i..12 + 4 * i].try_into().unwrap());
+    let (width, height, channels, palette_len) = (field(0), field(1), field(2), field(3));
+    if header[..8] != *RAW_MAGIC
+        || !(1..=16384).contains(&width)
+        || !(1..=16384).contains(&height)
+        || u64::from(width) * u64::from(height) > 64_000_000
+        || !matches!(channels, 3 | 4)
+        || !(1..=PALETTE_LIMIT).contains(&palette_len)
+    {
+        return Err("invalid frame header".into());
+    }
+    let mut pixels = vec![0; (width * height * channels) as usize];
+    frame.read_exact(&mut pixels)?;
+    let mut palette = vec![0; palette_len as usize];
+    frame.read_exact(&mut palette)?;
+    if frame.read(&mut [0])? != 0 {
+        return Err("trailing frame bytes".into());
+    }
+    let image = if channels == 4 {
+        DynamicImage::ImageRgba8(image::RgbaImage::from_raw(width, height, pixels).unwrap())
+    } else {
+        DynamicImage::ImageRgb8(image::RgbImage::from_raw(width, height, pixels).unwrap())
+    };
+    Ok((image, palette))
+}
+
+fn decode_command() -> io::Result<Command> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.env_clear();
+    #[cfg(not(test))]
+    command.arg("decode-appearance");
+    // The test binary stands in for the installed one; its decode_child test is the step.
+    #[cfg(test)]
+    command
+        .args(["--exact", "export::tests::decode_child"])
+        .env("CLASP_DECODE_CHILD", "1");
+    Ok(command)
+}
+
+/// Runs the decode step as `uid` (and the inbox's group; no capabilities, inside the unit's
+/// sandbox) and reads its frame back. Only the inbox descriptor and the pipe are inherited.
+fn decode_as(uid: u32, inbox: &File) -> Result<(DynamicImage, Vec<u8>)> {
+    let (mut reader, writer) = io::pipe()?;
+    let mut command = decode_command()?;
+    command
+        .uid(uid)
+        .gid(inbox.metadata()?.gid())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    // Both descriptors sit above FRAME_FD, so the dup2 pair cannot clobber each other; the
+    // parent closes its copies after the spawn, or the reader would never see EOF.
+    let (inbox_dup, frame_dup) = (above(inbox.as_raw_fd())?, above(writer.as_raw_fd())?);
+    let (inbox_fd, frame_fd) = (inbox_dup.as_raw_fd(), frame_dup.as_raw_fd());
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(inbox_fd, INBOX_FD) < 0 || libc::dup2(frame_fd, FRAME_FD) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    drop((writer, inbox_dup, frame_dup));
+    let frame = read_frame(&mut reader);
+    drop(reader);
+    if !child.wait()?.success() {
+        return Err("decode step failed".into());
+    }
+    frame
+}
+
+fn above(fd: i32) -> io::Result<File> {
+    let fd = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, FRAME_FD + 1) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 /// `clasp` is /var/lib/clasp, owned by `owner` (root outside tests). Every error is a fixed
@@ -37,23 +170,14 @@ fn export(clasp: &File, uid: u32, owner: u32) -> Result<String> {
     let generations = open_path_dir(&appearance, c"generations", owner)?;
     // Consume the trigger first: a pair staged while this runs starts the next run.
     unlink(&inbox, c"ready");
-    let palette = read_export_file(inbox.as_raw_fd(), c"palette.json", 65536, uid);
-    let wallpaper = read_export_file(inbox.as_raw_fd(), c"wallpaper.png", WALLPAPER_LIMIT, uid);
+    let decoded = decode_as(uid, &inbox);
     // Staged names are consumed even when rejected; unlinkat removes a link, never its target.
     unlink(&inbox, c"palette.json");
     unlink(&inbox, c"wallpaper.png");
-    let palette = palette.map_err(|_| "missing or unsafe staged palette.json")?;
+    let (pixels, palette) = decoded.map_err(|_| "invalid staged pair")?;
+    // Root validates the palette again with the greeter's own validator.
     validate_export_palette(&palette).map_err(|_| "invalid palette")?;
-    // The staged bytes are freed once decoded (peak memory stays under the unit's cap).
-    let pixels =
-        decode_export_png(&wallpaper.map_err(|_| "missing or unsafe staged wallpaper.png")?)
-            .map_err(|_| "invalid wallpaper")?;
-    // Only pixels cross: a fresh 8-bit PNG with no ancillary chunks.
-    let pixels = if pixels.color().has_alpha() {
-        image::DynamicImage::ImageRgba8(pixels.into_rgba8())
-    } else {
-        image::DynamicImage::ImageRgb8(pixels.into_rgb8())
-    };
+    // Only pixels cross: a fresh 8-bit PNG with no ancillary chunks, encoded here.
     let mut png = Vec::new();
     pixels.write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)?;
     if png.len() as u64 > WALLPAPER_LIMIT {
@@ -261,6 +385,122 @@ mod tests {
             at += 12 + len;
         }
         types
+    }
+
+    /// Not a test of its own: the body of the child `decode_command` spawns under `cargo test`.
+    #[test]
+    fn decode_child() {
+        if std::env::var_os("CLASP_DECODE_CHILD").is_none() {
+            return;
+        }
+        decode_step(INBOX_FD, &mut unsafe { File::from_raw_fd(FRAME_FD) }).unwrap();
+    }
+
+    fn frame(width: u32, height: u32, channels: u32, pixels: &[u8], palette: &[u8]) -> Vec<u8> {
+        let mut out = RAW_MAGIC.to_vec();
+        for field in [width, height, channels, palette.len() as u32] {
+            out.extend_from_slice(&field.to_le_bytes());
+        }
+        out.extend_from_slice(pixels);
+        out.extend_from_slice(palette);
+        out
+    }
+
+    #[test]
+    fn root_reads_only_an_exact_frame() {
+        let good = frame(2, 1, 3, &[1, 2, 3, 4, 5, 6], b"{}");
+        let (image, palette) = read_frame(&mut io::Cursor::new(&good)).unwrap();
+        assert_eq!(
+            (image.width(), image.height(), palette),
+            (2, 1, b"{}".to_vec())
+        );
+        assert_eq!(image.as_bytes(), [1, 2, 3, 4, 5, 6]);
+        let rgba = frame(1, 1, 4, &[1, 2, 3, 4], b"{}");
+        assert!(
+            read_frame(&mut io::Cursor::new(&rgba))
+                .unwrap()
+                .0
+                .color()
+                .has_alpha()
+        );
+        let mut trailing = good.clone();
+        trailing.push(0);
+        let mut magic = good.clone();
+        magic[0] = b'X';
+        let mut truncated = good.clone();
+        truncated.truncate(30);
+        let mut no_pixels = good.clone();
+        no_pixels.truncate(24);
+        for (case, bytes) in [
+            ("empty", Vec::new()),
+            ("header only", good[..24].to_vec()),
+            ("truncated pixels", truncated),
+            ("no pixels", no_pixels),
+            ("trailing bytes", trailing),
+            ("bad magic", magic),
+            ("zero width", frame(0, 1, 3, &[], b"{}")),
+            ("zero height", frame(1, 0, 3, &[], b"{}")),
+            ("width over limit", frame(16385, 1, 3, &[0; 3], b"{}")),
+            ("over 64 megapixels", frame(8001, 8000, 3, &[0; 3], b"{}")),
+            ("bad channels", frame(1, 1, 5, &[0; 5], b"{}")),
+            ("fewer bytes than w*h*c", frame(2, 2, 4, &[0; 15], b"{}")),
+            ("more bytes than w*h*c", frame(2, 2, 4, &[0; 17], b"{}")),
+            ("empty palette", frame(1, 1, 3, &[0; 3], b"")),
+            (
+                "oversize palette",
+                frame(1, 1, 3, &[0; 3], &[b' '; PALETTE_LIMIT as usize + 1]),
+            ),
+        ] {
+            assert!(
+                read_frame(&mut io::Cursor::new(&bytes)).is_err(),
+                "{case} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_step_rejects_hostile_pairs_without_a_frame() {
+        let root = Root::new();
+        let inbox = File::options()
+            .read(true)
+            .custom_flags(DIR)
+            .open(root.inbox())
+            .unwrap();
+        let text = String::from_utf8(palette()).unwrap();
+        let bad_colour = text.replacen("\"surface\": \"", "\"surface\": \"#", 1);
+        let mut huge = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut header = 16000u32.to_be_bytes().repeat(2);
+        header.extend_from_slice(&[8, 6, 0, 0, 0]);
+        for part in [
+            chunk(b"IHDR", &header),
+            chunk(b"IDAT", &[0x78, 0x9c, 3, 0]),
+            chunk(b"IEND", &[]),
+        ] {
+            huge.extend(part);
+        }
+        for (case, png, palette) in [
+            (
+                "malformed png",
+                b"\x89PNG\r\n\x1a\nnot an image".to_vec(),
+                palette(),
+            ),
+            ("huge dimensions", huge, palette()),
+            ("palette colour", png(40), bad_colour.into_bytes()),
+            ("empty palette", png(40), Vec::new()),
+        ] {
+            root.stage(&png, &palette);
+            let mut out = Vec::new();
+            assert!(decode_step(inbox.as_raw_fd(), &mut out).is_err(), "{case}");
+            assert!(out.is_empty(), "{case} wrote a partial frame");
+        }
+        root.stage(&png(40), &palette());
+        let mut out = Vec::new();
+        decode_step(inbox.as_raw_fd(), &mut out).unwrap();
+        let (image, palette_out) = read_frame(&mut io::Cursor::new(&out)).unwrap();
+        assert_eq!(
+            (image.width(), image.height(), palette_out),
+            (3, 2, palette())
+        );
     }
 
     #[test]

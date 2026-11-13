@@ -95,6 +95,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             _ => Err("unknown option".into()),
         };
     }
+    if args == ["decode-appearance"] {
+        // Started by export-appearance as the inbox owner; descriptors 3 and 4 are inherited.
+        if let Err(error) = export::decode() {
+            eprintln!("clasp decode-appearance: rejected: {error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if let [command, uid] = &args[..]
         && command == "export-appearance"
     {

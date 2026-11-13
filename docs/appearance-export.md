@@ -91,10 +91,18 @@ sudo systemctl enable --now clasp-appearance@$(id -u).path
 owned by UID, none group- or world-writable. Every component is opened
 directory-relative with `O_NOFOLLOW`; each staged name must be a regular file owned by
 UID without group/other write and within the size limit by `fstat`, before any read.
-`ready` is removed first and both staged names after reading, accepted or not
-(`unlinkat` removes a link, never its target). The palette passes the greeter's own
-validation; the PNG passes the greeter's decoder and limits and is re-encoded as a new
-8-bit RGB/RGBA PNG (IHDR, IDAT, IEND only): only pixels cross, and the digest covers them.
+`ready` is removed first and both staged names after the decode step, accepted or not
+(`unlinkat` removes a link, never its target).
+
+**Decode step.** Root never parses the staged bytes: it runs `clasp decode-appearance` as a
+child with UID and the inbox's group (no capabilities, the same sandbox; CAP_SETUID/CAP_SETGID
+exist for this drop), passing only the inbox descriptor and a pipe. The child applies the owner
+checks above, validates the palette, decodes the PNG with the greeter's limits and writes one
+frame: `CLASPRAW`, little-endian u32 width, height, channels (3 or 4) and palette length, then
+exactly that many pixel and palette bytes. Root accepts only exact counts within the limits
+(EOF after them), re-validates the palette (its one JSON parse of user-chosen bytes) and encodes
+a new 8-bit RGB/RGBA PNG (IHDR, IDAT, IEND only) itself: only pixels cross, and the digest
+covers them. A decode child can write only into UID's own inbox, which UID can write anyway.
 
 **Publish and failure.** Under an exclusive `flock` on `generations/` (users take turns;
 the last export wins for every greeter), the writer fills and fsyncs
@@ -103,8 +111,8 @@ the last export wins for every greeter), the writer fills and fsyncs
 ones. A failure before that rename leaves `current` untouched; the next run clears a
 leftover `.staging`. The journal gets `exported <digest>` or `rejected: <reason>` (fixed
 text, never staged bytes). The service has `ProtectSystem=strict`,
-`ReadWritePaths=/var/lib/clasp`, only `CAP_DAC_OVERRIDE` (to read the 0700 inbox),
-`NoNewPrivileges`, `PrivateNetwork`, a syscall filter, 1 GiB and 2 min. Five runs in 10 s
+`ReadWritePaths=/var/lib/clasp`, only `CAP_DAC_OVERRIDE` (to read the 0700 inbox) plus the
+two setuid capabilities, `NoNewPrivileges`, `PrivateNetwork`, a syscall filter, 1 GiB and 2 min. Five runs in 10 s
 (an unsafe inbox keeps `ready`, so it gets there at once) stop that user's path unit until
 `systemctl reset-failed`; other users are unaffected.
 

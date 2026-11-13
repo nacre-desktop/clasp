@@ -1,4 +1,6 @@
-# Started by clasp-appearance@%i.path; root only so it can read UID %i's 0700 inbox.
+# Started by clasp-appearance@%i.path; root only so it can read UID %i's 0700 inbox and write
+# the export. The staged bytes are decoded by a child it runs as UID %i (CAP_SETUID/CAP_SETGID
+# are spent on that drop), inside this sandbox and with no capabilities.
 [Unit]
 Description=Export UID %i's staged wallpaper and palette for the Clasp greeter
 
@@ -6,7 +8,7 @@ Description=Export UID %i's staged wallpaper and palette for the Clasp greeter
 Type=oneshot
 ExecStart=/usr/bin/clasp export-appearance %i
 UMask=0022
-CapabilityBoundingSet=CAP_DAC_OVERRIDE
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/clasp
@@ -31,6 +33,7 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged
+SystemCallFilter=@setuid
 SystemCallErrorNumber=EPERM
 MemoryMax=1G
 TimeoutStartSec=2min
