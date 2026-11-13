@@ -167,4 +167,6 @@ the a11y bus; kill switches: no session-bus connection; lock and unlock unchange
 "Login. User name, text field", the user name, password counts and the failure.
 Open: Orca speaks counts twice ("2", "2 characters"); greeter audio unverified; Orca is command-less
 without `org.freedesktop.a11y.Manager`; no power buttons in the VM; after a failed greeter login the
-VM's greetd started no new session (focus back on the user name); retry code untouched, undiagnosed.
+VM's greetd started no new session (focus back on the user name): greetd 0.10.3 kept the failed
+session configuring and refused the retry, fixed in C0024 (5e2945e, `cancel_session` after
+`auth_error`, greetd 0.10.3 model test).

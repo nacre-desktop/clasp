@@ -63,6 +63,13 @@ fn cancel_retry(user: &mut Option<String>) {
 fn text_blocked(busy: bool, retry_scheduled: bool, now: Instant, retry_after: Instant) -> bool {
     busy || retry_scheduled || now < retry_after
 }
+// A poisoned client fails every later request; greetd opens a fresh socket and session only for
+// a new greeter process (DESIGN section 4), so the greeter exits non-zero. An accepted
+// start_session never poisons, and an auth_error (Denied) retries in place.
+fn connection_lost(client: &Client, result: &io::Result<Outcome>) -> bool {
+    client.poisoned() || matches!(result, Ok(Outcome::Cancelled(false)))
+}
+const RESTART_DELAY: Duration = Duration::from_secs(2);
 // Echo-on answers (user names, OTPs) are mirrored for display only. The cap plus one 4-byte char
 // fits the preallocation, so typing never reallocates and leaves no unwiped copy behind.
 const VISIBLE_MAX: usize = 508;
@@ -123,6 +130,7 @@ struct App {
     retry: Instant,
     retry_user: Option<String>,
     retrying: bool,
+    restart_at: Option<Instant>,
     auth_started: Option<Instant>,
     power_caps: Receiver<(bool, bool)>,
     can_power: (bool, bool),
@@ -219,6 +227,7 @@ pub fn run(accessibility: bool) -> Result<(), Box<dyn std::error::Error>> {
         retry: now,
         retry_user: None,
         retrying: false,
+        restart_at: None,
         auth_started: None,
         power_caps: crate::power::capabilities(),
         can_power: (false, false),
@@ -330,7 +339,8 @@ impl App {
     fn key(&mut self, key: Key) {
         // start_session commits the handoff; greetd cannot cancel a scheduled
         // session. Consume its reply before allowing any further login action.
-        if self.launching {
+        // A lost greetd connection only waits to exit.
+        if self.launching || self.restart_at.is_some() {
             return;
         }
         if text_blocked(
@@ -480,6 +490,9 @@ impl App {
         self.dirty = true;
     }
     fn tick(&mut self, qh: &QueueHandle<Self>) -> Result<(), Box<dyn std::error::Error>> {
+        if self.restart_at.is_some_and(|t| Instant::now() >= t) {
+            return Err("greetd connection lost".into());
+        }
         self.a11y_actions();
         if !self.launching
             && self
@@ -497,11 +510,13 @@ impl App {
         }
         if let Some((client, result)) = self.pending.as_ref().and_then(|r| r.try_recv().ok()) {
             self.pending = None;
-            self.client = Some(client);
-            if matches!(&result, Ok(Outcome::Cancelled(false))) {
-                return Err("greetd cancellation failed".into());
-            }
-            if !self.cancelling {
+            let lost = connection_lost(&client, &result);
+            self.client = (!lost).then_some(client);
+            if lost {
+                // Show the fixed failure status briefly; no further request can be made.
+                self.failure();
+                self.restart_at = Some(Instant::now() + RESTART_DELAY);
+            } else if !self.cancelling {
                 match result {
                     Ok(Outcome::Auth(Event::Prompt(style, text))) => {
                         let retry_prompt = self.retrying;
@@ -1017,10 +1032,13 @@ fn system_ui() -> io::Result<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        VISIBLE_MAX, cancel_retry, expired_password_message, submit_answer, take_retry,
-        text_blocked, visible_answer, wipe_answer,
+        Event, Outcome, VISIBLE_MAX, cancel_retry, connection_lost, expired_password_message,
+        submit_answer, take_retry, text_blocked, visible_answer, wipe_answer,
     };
-    use crate::secret::SecretBuffer;
+    use crate::{
+        greet_ipc::tests::{greetd_0_10_3, pair, recv, send},
+        secret::SecretBuffer,
+    };
     use std::{
         fs,
         process::Command,
@@ -1059,6 +1077,46 @@ mod tests {
         assert!(text_blocked(true, false, now, now));
         assert!(text_blocked(false, true, now, now));
         assert!(!text_blocked(false, false, now, now));
+    }
+
+    #[test]
+    fn lost_greetd_connection_restarts_but_denied_retries_in_place() {
+        // auth_error: the same client cancels greetd's failed session and logs in on retry.
+        let (mut c, p) = pair();
+        let greetd = std::thread::spawn(move || greetd_0_10_3(p, "right"));
+        let mut secret = SecretBuffer::new(16).unwrap();
+        assert!(matches!(c.create("alice"), Ok(Event::Prompt(..))));
+        assert!(secret.push_utf8("wrong"));
+        let denied = c.respond(&mut secret).map(Outcome::Auth);
+        assert!(matches!(denied, Ok(Outcome::Auth(Event::Denied))));
+        assert!(!connection_lost(&c, &denied));
+        assert!(matches!(c.create("alice"), Ok(Event::Prompt(..))));
+        assert!(secret.push_utf8("right"));
+        assert_eq!(c.respond(&mut secret).unwrap(), Event::Authenticated);
+        let started = c.start(&["niri-session".into()], &[]).map(Outcome::Started);
+        assert!(matches!(started, Ok(Outcome::Started(true))));
+        assert!(!connection_lost(&c, &started));
+        drop(c);
+        greetd.join().unwrap();
+
+        // An unexpected error reply (greetd refusing create_session before C0024) poisons.
+        let (mut c, mut p) = pair();
+        let greetd = std::thread::spawn(move || {
+            assert_eq!(recv(&mut p)["type"], "create_session");
+            send(
+                &mut p,
+                r#"{"type":"error","error_type":"error","description":"a session is already being configured"}"#,
+            );
+        });
+        let refused = c.create("alice").map(Outcome::Auth);
+        assert!(refused.is_err() && connection_lost(&c, &refused));
+        greetd.join().unwrap();
+
+        // An IPC failure: greetd's end of the socket is gone.
+        let (mut c, p) = pair();
+        drop(p);
+        let failed = c.create("alice").map(Outcome::Auth);
+        assert!(failed.is_err() && connection_lost(&c, &failed));
     }
 
     #[test]

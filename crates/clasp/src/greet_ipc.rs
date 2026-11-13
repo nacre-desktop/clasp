@@ -45,6 +45,7 @@ pub struct Client {
     authenticated: bool,
     steps: usize,
     pending: Option<PromptStyle>,
+    poisoned: bool,
 }
 
 impl Client {
@@ -57,6 +58,7 @@ impl Client {
             authenticated: false,
             steps: 0,
             pending: None,
+            poisoned: false,
         })
     }
 
@@ -220,8 +222,14 @@ impl Client {
         }
     }
 
+    /// The socket is shut; only a new greeter process gets a fresh greetd connection.
+    pub fn poisoned(&self) -> bool {
+        self.poisoned
+    }
+
     fn poison(&mut self) {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        self.poisoned = true;
         self.authenticated = false;
         self.active_user = None;
         self.pending = None;
@@ -403,16 +411,16 @@ fn invalid(msg: &'static str) -> io::Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::Value;
     use std::{os::unix::net::UnixStream, thread};
 
-    fn pair() -> (Client, UnixStream) {
+    pub(crate) fn pair() -> (Client, UnixStream) {
         let (a, b) = UnixStream::pair().unwrap();
         (Client::new(a).unwrap(), b)
     }
-    fn recv(s: &mut UnixStream) -> Value {
+    pub(crate) fn recv(s: &mut UnixStream) -> Value {
         let mut n = [0; 4];
         s.read_exact(&mut n).unwrap();
         let len = u32::from_ne_bytes(n) as usize;
@@ -421,7 +429,7 @@ mod tests {
         s.read_exact(&mut b).unwrap();
         serde_json::from_slice(&b).unwrap()
     }
-    fn send(s: &mut UnixStream, v: &str) {
+    pub(crate) fn send(s: &mut UnixStream, v: &str) {
         write_frame(s, v.as_bytes()).unwrap();
     }
     fn success(s: &mut UnixStream) {
@@ -550,7 +558,7 @@ mod tests {
 
     /// greetd 0.10.3's context.rs: a failed session stays configuring, so create_session is
     /// refused until cancel_session, which replies with an error once the worker has exited.
-    fn greetd_0_10_3(mut p: UnixStream, password: &str) {
+    pub(crate) fn greetd_0_10_3(mut p: UnixStream, password: &str) {
         let (mut configuring, mut n): (Option<&str>, _) = (None, [0; 4]);
         while p.read_exact(&mut n).is_ok() {
             let mut b = vec![0; u32::from_ne_bytes(n) as usize];
