@@ -1,0 +1,92 @@
+# CLASP M2 security review (C0015)
+
+2026-11-13 · Independent review of `crates/clasp/src` (6.2k lines) and
+`ui/*.luau` against DESIGN.md sections 2–4 and the section 8 abuse checklist, at
+`origin/main` 1f23ffd (line numbers below refer to that revision).
+
+**Method.** Full source read of every module for the five focus areas (unlock
+authority, secret handling, untrusted parsers, denial of service, process
+hygiene); one PAM experiment with a throwaway account and service in a
+disposable dev-1 container; libFuzzer runs of every pure parser. No host, VM,
+real account or physical desktop was used.
+
+## Findings
+
+| # | Severity | Where | Impact | Resolution |
+|---|---|---|---|---|
+| 1 | **High** with a `system-auth`/`login` include; Low with the packaged pam_unix-only policy | `lock.rs:378-383`, `pam.rs:77` | The lock started its PAM transaction at `locked`, before any key press. The worker's 60 s read timeout turned an idle lock screen into one `PAM_CONV_ERR` per ~61 s ("Authentication failed" flashed each time). Under DESIGN's candidate policy (`auth include system-auth`, also what swaylock/hyprlock-style `include login` files get), Arch's `[default=die] pam_faillock authfail` counts each one: after ~3 idle minutes the account is locked for `unlock_time` (600 s), so the correct password is refused at the lock screen and for sudo/login, and an idle screen keeps re-locking it. Confirmed in a Debian container with that stack: with no tally file the unprivileged locker records nothing; once any root-side failure since boot has left `/run/faillock/$USER` (pam_faillock chowns it to the user), three abandoned conversations recorded three `SVC clasp-lock` failures and the correct password was then denied. The packaged `clasp-lock.pam` (pam_unix only) is not counted, but still logged `auth could not identify password` and flashed the failure once a minute. | Fixed in f89c1df: the worker starts only on a non-empty Enter while all outputs are healthy and the backoff has passed (a bare Enter that wakes the screen costs nothing). The typed buffer answers only the first *secret* prompt; a visible first prompt (user name, OTP) clears it instead of receiving the password, and an emptied buffer cancels instead of sending an empty response. Later prompts (2FA) are typed as before; the 60 s/120 s bounds now run from the submit. Regression test `lock::tests::pam_starts_only_on_a_non_empty_submit_while_healthy`. |
+| 2 | Low | `main.rs:133` | `--ready-fd 3` is inherited without `FD_CLOEXEC`, so the `busctl` capability probes started before `locked` (`lock.rs:145`, `power.rs`) inherit the readiness socket for up to their 2 s timeout. A lock that dies before `locked` reports failure to `--wait-ready` late. | Fixed in 671b3e1: the adopted descriptor gets `FD_CLOEXEC` (also the existence check). |
+| 3 | Low | `greet.rs:438` (120 s timeout), Escape at a prompt | Cancelling a greetd session with a PAM prompt pending makes greetd's root worker return a conversation error, which the same faillock stack can count once per abandoned login (not continuous: no automatic restart). Inherent to greetd's greeter-driven prompt flow. | Not changed; verify with `faillock --user` in the M3 VM. A collect-first flow would remove it at the cost of multi-prompt fidelity. |
+| 4 | Low | `greet.rs:91,393` | Answers to PAM `visible` (echo-on) prompts are mirrored in an ordinary `String` for display and not wiped. PAM defines them as non-secret (user names, OTP codes). | Not changed. |
+| 5 | Info | `main.rs:26` | Lock mode loads Luau from the compile-time source path (same UID, inside the trust boundary; a missing path fails closed: no healthy frame, no unlock). The package must install root-owned `/usr/share/clasp/ui` and use it, as `greet.rs::system_ui` already does. | Resolved by C0017 (bb69e6b): packages build with `CLASP_UI_DIR=/usr/share/clasp/ui`. |
+| 6 | Info | `secret.rs:67` | If `RLIMIT_MEMLOCK` forbids one locked page, `clasp lock` fails before acquiring the lock and `--wait-ready` exits 1, so the idle manager sees the failure. systemd's 8 MiB default is ample. | Fail-visible by design. |
+| 7 | Info | `keyboard.rs:87` | `raw + 8` on a compositor keycode can overflow only in debug builds (release wraps; xkb rejects the code). The compositor is trusted. | Not changed. |
+| 8 | Info | `greet.rs:446,727` | The greeter exits when greetd refuses a cancel or the compositor configures an absurd size; greetd respawns it (DESIGN section 4 recovery). | Not changed. |
+
+No path lets a session unlock without a current PAM success, and no secret
+leak was found. `unlock()` is reached only from `run()` after
+`authenticated && locked`; `authenticated` is set only from `Finished(0)` of the
+live attempt while `locked` and every surface painted healthy. Every cancel,
+output or keyboard change drops the attempt, which kills the exact child PID and
+discards its channel, so a stale or duplicate result cannot cross attempts;
+`finished` before or after `locked` exits without unlock; the worker's result is
+a one-byte status frame. `PR_SET_PDEATHSIG` is armed from the main thread, which
+lives as long as the process. Secrets live only in `SecretBuffer` (mlock,
+`MADV_DONTDUMP`, volatile wipe on every clear/drop path, no `Debug`/`Clone`),
+are written to the PAM worker and greetd straight from that mapping, and the
+Luau views receive counts and prompt text only (`view.rs::checked_model`, no
+store-backed inputs; `--check` asserts both). Keys with Ctrl, compose
+cancellation and control characters never reach the buffer; there is no
+clipboard or IME path. Process hygiene: setuid refused, core limit 0,
+`PR_SET_DUMPABLE=0` (the worker re-applies both at its own start, before any
+PAM call), descriptors CLOEXEC except the one deliberately dup'ed to 3,
+children reaped on drop. Untrusted files (desktop
+entries, appearance export) are opened `O_NOFOLLOW` with owner/mode/inode
+checks, size caps and a digest; greetd frames are capped at 64 KiB and parsed
+with `deny_unknown_fields`.
+
+## Fuzzing
+
+`fuzz/` is a standalone cargo-fuzz crate that compiles the product modules by
+`#[path]` (no product restructuring; the workspace stays on 1.99, nightly is used
+only inside the container). Targets: `greetd_response` (frame + JSON),
+`pam_frame` (worker frame protocol), `desktop_entry` (desktop parse, localized
+name, Exec parse, shell-quote round trip), `palette_json` (export palette
+validation and Bead's palette parser as used by `--palette`), `secret_escape`
+(greetd secret escaping length and JSON round trip, `SecretBuffer` editing
+invariants). Run: `cd fuzz && cargo +nightly fuzz run <target> -- -max_total_time=690 -fork=3`.
+
+Corpus kept out of git. One fresh dev-1 container (6 CPUs, ASan, nightly
+1.102.0 2026-11-12, cargo-fuzz 0.13.2), targets run one after another for ~697 s
+each with `-fork=3`: 58 min wall, ~2.9 CPU-hours, **0 crashes, 0 OOMs,
+0 timeouts**.
+
+| Target | Executions | libFuzzer cov | Corpus |
+|---|---|---|---|
+| `greetd_response` | 126 M | 1326 | 1813 |
+| `pam_frame` | 514 M | 81 | 20 |
+| `desktop_entry` | 79 M | 851 | 1018 |
+| `palette_json` | 80 M | 1763 | 2151 |
+| `secret_escape` | 51 M | 201 | 212 |
+
+The shell-quote property is also checked against a real `/bin/sh -c` with 4000
+generated arguments in `sessions::tests::generated_arguments_survive_posix_shell`.
+
+## Residual risks and what still needs the physical desktop
+
+- Finding 3 (greeter cancel vs. faillock) is unverified against a real greetd;
+  confirm in the M3 VM with `faillock --user` after an abandoned login.
+- A `system-auth` lock policy still counts what any login counts: submitted
+  wrong passwords and an abandoned later (2FA) prompt. Finding 1's fix rests on
+  code review, its unit test and the focused checks (the container experiment
+  shows the original failure, not the fix); re-check `faillock --user` after an
+  idle lock on a seat before adopting such a policy.
+- Lock-mode fail-closed behaviour on render failure means a user without a
+  working UI must recover from a TTY; this is the designed trade-off.
+- PAM modules and `unix_chkpwd` may keep their own copies of the password;
+  Clasp cannot wipe memory it hands to libpam (DESIGN section 3).
+- Not fuzzed: xkb keymaps and Wayland events (compositor-trusted), PNG/JPEG
+  decoding (bounded by `image` limits; the lock decodes off the auth path).
+- Physical seat only: the new submit-time PAM start on real hardware, VT
+  switching while locked, DPMS/resume first frame, hotplug and USB keyboard
+  replug mid-attempt (DESIGN section 8).

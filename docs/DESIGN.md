@@ -301,7 +301,9 @@ Clasp helper or shadow-file reader is proposed.
   failure accounting; don't claim a restartable UI counter is a security limit.
   [pam_faillock](https://github.com/linux-pam/linux-pam/blob/master/modules/pam_faillock/pam_faillock.8.xml)
   also creates a denial-of-service risk: test recovery without weakening the
-  administrator's global policy.
+  administrator's global policy. The lock therefore starts its PAM transaction
+  only on a non-empty submit, so an idle screen never times out a conversation
+  that faillock would count (docs/SECURITY-REVIEW.md finding 1).
 - Log only event categories, error codes and timings. No input, key events,
   message payloads, raw PAM prompts/responses, usernames from typed input or
   credential-bearing debug dumps. Authentication modules may log independently;
