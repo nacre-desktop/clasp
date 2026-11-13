@@ -48,8 +48,8 @@ sudo install -d /usr/share/clasp && sudo cp -r ui assets /usr/share/clasp/
 
 Install IBM Plex Sans through your distribution for the intended look; Clasp
 falls back to DejaVu, and `clasp greet` refuses to start with no usable font.
-The lock screen's moon and lock icons come from Material Symbols Rounded; without
-that font they show as words.
+The lock screen's moon and lock icons come from Material Symbols Rounded (Arch
+`ttf-material-symbols-variable`, a package dependency); without it they show as words.
 
 Then follow [Setup](docs/setup.md): the `/etc/pam.d/clasp-lock` policy, the
 greetd `config.toml` line, and the hypridle or swayidle hooks.
