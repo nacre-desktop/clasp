@@ -133,7 +133,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if args.get(i).map(String::as_str) != Some("3") {
                     return Err("invalid ready descriptor".into());
                 }
-                if unsafe { libc::fcntl(3, libc::F_GETFD) } < 0 {
+                // Inherited without CLOEXEC; keep it out of busctl and other children.
+                if unsafe { libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
                     return Err("missing ready descriptor".into());
                 }
                 options.ready = Some(unsafe { UnixStream::from_raw_fd(3) });
