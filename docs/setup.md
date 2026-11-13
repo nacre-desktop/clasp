@@ -28,9 +28,18 @@ file must exist:
 printf '%s\n' 'auth required pam_unix.so' 'account required pam_unix.so' | sudo tee /etc/pam.d/clasp-lock
 ```
 
-The local Arch package installs exactly this file. Including `system-auth`
-instead (for fingerprint or other modules) is not verified for an unprivileged
-locker yet; see [the security review](SECURITY-REVIEW.md) before using it.
+The local Arch package installs exactly this file, and it is the recommended
+policy: wrong passwords are logged, never counted towards a lockout. Each unlock
+logs a harmless `pam_unix(clasp-lock:account): setuid failed`.
+
+`auth include system-auth` plus `account include system-auth` also works for the
+unprivileged locker (Arch VM, [C0020](SECURITY-REVIEW.md#end-to-end-pam-check-c0020))
+and adds pam_faillock and whatever else system-auth holds. The cost: three wrong
+passwords lock the account for 10 minutes (Arch defaults `deny=3`, `unlock_time=600`)
+at the lock and in every system-auth service (login, sudo), while the lock shows
+only "Authentication failed"; recover with `faillock --user $USER --reset` as root
+from a TTY. The locker only counts once `/run/faillock/$USER` exists (a root-side
+failure since boot creates it). An idle lock never starts PAM under either policy.
 
 Only a current success after the compositor reports `locked` can unlock. Wrong
 passwords keep the lock.

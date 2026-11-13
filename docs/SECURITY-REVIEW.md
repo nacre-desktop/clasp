@@ -14,9 +14,9 @@ real account or physical desktop was used.
 
 | # | Severity | Where | Impact | Resolution |
 |---|---|---|---|---|
-| 1 | **High** with a `system-auth`/`login` include; Low with the packaged pam_unix-only policy | `lock.rs:378-383`, `pam.rs:77` | The lock started its PAM transaction at `locked`, before any key press. The worker's 60 s read timeout turned an idle lock screen into one `PAM_CONV_ERR` per ~61 s ("Authentication failed" flashed each time). Under DESIGN's candidate policy (`auth include system-auth`, also what swaylock/hyprlock-style `include login` files get), Arch's `[default=die] pam_faillock authfail` counts each one: after ~3 idle minutes the account is locked for `unlock_time` (600 s), so the correct password is refused at the lock screen and for sudo/login, and an idle screen keeps re-locking it. Confirmed in a Debian container with that stack: with no tally file the unprivileged locker records nothing; once any root-side failure since boot has left `/run/faillock/$USER` (pam_faillock chowns it to the user), three abandoned conversations recorded three `SVC clasp-lock` failures and the correct password was then denied. The packaged `clasp-lock.pam` (pam_unix only) is not counted, but still logged `auth could not identify password` and flashed the failure once a minute. | Fixed in f89c1df: the worker starts only on a non-empty Enter while all outputs are healthy and the backoff has passed (a bare Enter that wakes the screen costs nothing). The typed buffer answers only the first *secret* prompt; a visible first prompt (user name, OTP) clears it instead of receiving the password, and an emptied buffer cancels instead of sending an empty response. Later prompts (2FA) are typed as before; the 60 s/120 s bounds now run from the submit. Regression test `lock::tests::pam_starts_only_on_a_non_empty_submit_while_healthy`. |
+| 1 | **High** with a `system-auth`/`login` include; Low with the packaged pam_unix-only policy | `lock.rs:378-383`, `pam.rs:77` | The lock started its PAM transaction at `locked`, before any key press. The worker's 60 s read timeout turned an idle lock screen into one `PAM_CONV_ERR` per ~61 s ("Authentication failed" flashed each time). Under DESIGN's candidate policy (`auth include system-auth`, also what swaylock/hyprlock-style `include login` files get), Arch's `[default=die] pam_faillock authfail` counts each one: after ~3 idle minutes the account is locked for `unlock_time` (600 s), so the correct password is refused at the lock screen and for sudo/login, and an idle screen keeps re-locking it. Confirmed in a Debian container with that stack: with no tally file the unprivileged locker records nothing; once any root-side failure since boot has left `/run/faillock/$USER` (pam_faillock chowns it to the user), three abandoned conversations recorded three `SVC clasp-lock` failures and the correct password was then denied. The packaged `clasp-lock.pam` (pam_unix only) is not counted, but still logged `auth could not identify password` and flashed the failure once a minute. | Fixed in f89c1df: the worker starts only on a non-empty Enter while all outputs are healthy and the backoff has passed (a bare Enter that wakes the screen costs nothing). The typed buffer answers only the first *secret* prompt; a visible first prompt (user name, OTP) clears it instead of receiving the password, and an emptied buffer cancels instead of sending an empty response. Later prompts (2FA) are typed as before; the 60 s/120 s bounds now run from the submit. Regression test `lock::tests::pam_starts_only_on_a_non_empty_submit_while_healthy`. Verified end to end in [C0020](#end-to-end-pam-check-c0020). |
 | 2 | Low | `main.rs:133` | `--ready-fd 3` is inherited without `FD_CLOEXEC`, so the `busctl` capability probes started before `locked` (`lock.rs:145`, `power.rs`) inherit the readiness socket for up to their 2 s timeout. A lock that dies before `locked` reports failure to `--wait-ready` late. | Fixed in 671b3e1: the adopted descriptor gets `FD_CLOEXEC` (also the existence check). |
-| 3 | Low | `greet.rs:438` (120 s timeout), Escape at a prompt | Cancelling a greetd session with a PAM prompt pending makes greetd's root worker return a conversation error, which the same faillock stack can count once per abandoned login (not continuous: no automatic restart). Inherent to greetd's greeter-driven prompt flow. | Not changed; verify with `faillock --user` in the M3 VM. A collect-first flow would remove it at the cost of multi-prompt fidelity. |
+| 3 | Low | `greet.rs:438` (120 s timeout), Escape at a prompt | Cancelling a greetd session with a PAM prompt pending makes greetd's root worker return a conversation error, which the same faillock stack can count once per abandoned login (not continuous: no automatic restart). Inherent to greetd's greeter-driven prompt flow. | Measured (C0020, greetd 0.10.3): Escape at the password prompt and the 120 s timeout each add exactly one `SVC greetd` entry (`pam_unix(greetd:auth): conversation failed`), no repeat. Not changed; a collect-first flow would remove it at the cost of multi-prompt fidelity. |
 | 4 | Low | `greet.rs:91,393` | Answers to PAM `visible` (echo-on) prompts are mirrored in an ordinary `String` for display and not wiped. PAM defines them as non-secret (user names, OTP codes). | Not changed. |
 | 5 | Info | `main.rs:26` | Lock mode loads Luau from the compile-time source path (same UID, inside the trust boundary; a missing path fails closed: no healthy frame, no unlock). The package must install root-owned `/usr/share/clasp/ui` and use it, as `greet.rs::system_ui` already does. | Resolved by C0017 (bb69e6b): packages build with `CLASP_UI_DIR=/usr/share/clasp/ui`. |
 | 6 | Info | `secret.rs:67` | If `RLIMIT_MEMLOCK` forbids one locked page, `clasp lock` fails before acquiring the lock and `--wait-ready` exits 1, so the idle manager sees the failure. systemd's 8 MiB default is ample. | Fail-visible by design. |
@@ -72,15 +72,29 @@ each with `-fork=3`: 58 min wall, ~2.9 CPU-hours, **0 crashes, 0 OOMs,
 The shell-quote property is also checked against a real `/bin/sh -c` with 4000
 generated arguments in `sessions::tests::generated_arguments_survive_posix_shell`.
 
+## End-to-end PAM check (C0020)
+
+2026-11-13 · Disposable dev-1 Arch VM: pam 1.7.3, systemd 262.2, nacre-niri r3082 (uwsm) on tty1,
+hypridle Profile A, `clasp-0.1.0.r39.gaa901698-1` built from aa90169. The tally file was created by
+one failed root-side `login`, then reset. Locked with `loginctl lock-session`, keys sent by QEMU,
+`faillock --user`, journal and the owner's children checked after every step.
+
+| Step | pam_unix (packaged) | `include system-auth` |
+|---|---|---|
+| Idle 4 min 30 s, untouched | no worker, no PAM journal line, no failure status, tally 0 (hypridle's 300 s timer re-locked once) | no worker, no PAM journal line, no failure status, tally 0 |
+| One wrong password | `pam_unix(clasp-lock:auth): authentication failure`, tally 0 | tally +1 (`SVC clasp-lock`) |
+| Correct password | unlocks; account logs `setuid failed`, passes | unlocks, same log; `authsucc` resets the tally |
+| Three wrong, then correct | — | locked out: refused at the lock and by `login`; the lock stays up showing only "Authentication failed. Try again."; after `faillock --reset` it unlocks |
+
+pam_echo line before the password: two bare Enters started no worker (strace: no `execve`), the
+password after the info message unlocked. No stock module asks a visible first prompt; the unit test covers it.
+
 ## Residual risks and what still needs the physical desktop
 
-- Finding 3 (greeter cancel vs. faillock) is unverified against a real greetd;
-  confirm in the M3 VM with `faillock --user` after an abandoned login.
-- A `system-auth` lock policy still counts what any login counts: submitted
-  wrong passwords and an abandoned later (2FA) prompt. Finding 1's fix rests on
-  code review, its unit test and the focused checks (the container experiment
-  shows the original failure, not the fix); re-check `faillock --user` after an
-  idle lock on a seat before adopting such a policy.
+- Three abandoned greeter logins within `unlock_time` lock the account (finding 3).
+- A `system-auth` lock policy counts submitted wrong passwords and an abandoned
+  later (2FA) prompt, and shows its lockout only as a generic failure, hence the
+  pam_unix default ([setup](setup.md#pam-policy)).
 - Lock-mode fail-closed behaviour on render failure means a user without a
   working UI must recover from a TTY; this is the designed trade-off.
 - PAM modules and `unix_chkpwd` may keep their own copies of the password;
