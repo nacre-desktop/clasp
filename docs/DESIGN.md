@@ -7,7 +7,7 @@ This is the D1 baseline. Implementation progress and remaining M0 gates are in
 
 ## Recommendation and scope
 
-Build one Bead application with `clasp lock` and `clasp greeter` modes. Share
+Build one Bead application with `clasp lock` and `clasp greet` modes. Share
 the Luau authentication view and Rust conversation state machine. Keep their
 backends separate: greetd owns login authentication and session creation; a
 same-user PAM worker authenticates an existing locked session. The compositor
@@ -27,7 +27,7 @@ properties. Owner choices are collected in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md
 ```text
 system services: greetd (root) ── PAM/login session setup
                     │
-pre-login:          └─ greeter UID: Cage ── clasp greeter (Rust + Luau)
+pre-login:          └─ greeter UID: Cage ── clasp greet (Rust + Luau)
                                               │ greetd Unix-socket IPC
 authenticated:      greetd ── selected user's session command
                               └─ UWSM/systemd user session ── compositor + Nacre

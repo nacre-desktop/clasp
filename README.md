@@ -1,68 +1,138 @@
 # Clasp
 
-Clasp is Nacre's Rust/Bead/Luau authentication application, licensed
-[GPL-3.0-only](LICENSE). Bead remains an independent MIT framework, pinned by
-exact revision. `clasp greet` adds experimental greetd login; see [M1](docs/M1.md).
+A login screen and a lock screen for Wayland, built on
+[Bead](https://github.com/nacre-desktop/bead). One binary: `clasp greet` is a
+greetd greeter, `clasp lock` locks the session you are in. Both show the same
+clock, wallpaper and password pearl, in the colours of your wallpaper.
 
-**M0 is experimental and restricted to disposable/private sessions.** Read the
-[acceptance record](docs/M0.md) before running it. The local Arch package
-(`packaging/arch`, never published) supplies the lock PAM policy and examples but
-enables or switches nothing; the adoption plan is [M3](docs/M3.md).
+<!-- media: media/clasp-lock.png — lock screen: large clock, uppercase date, blurred wallpaper (freely licensed image only), password pearl at the bottom -->
 
-Build/check in an Ubuntu 24.04 container with Rust 1.99, a C compiler,
-pkg-config, Wayland, xkbcommon, fontconfig and PAM development libraries:
+Clasp is Nacre's login and lock screen, but it does not need Nacre. It reads a
+wallpaper PNG and an [Orient](https://github.com/nacre-desktop/orient) palette
+JSON; any compositor that implements `ext-session-lock-v1` can use the lock.
+
+## What it does
+
+- **Lock** (`clasp lock`): covers every output, blurs the wallpaper at rest,
+  sharpens while you type, blurs again when idle. Password through PAM. Keyboard
+  only: Tab moves focus, Enter answers the prompt, Escape clears, F12 switches
+  keyboard layout. Caps Lock is shown. Scale 1.0 to 1.5.
+- **Greet** (`clasp greet`): a greetd greeter for Cage. Type a username, answer
+  the PAM prompts, pick a session from the system's Wayland session entries.
+  Power controls appear when logind allows them without a polkit prompt.
+- **Secrets stay out of the UI layer.** Typed characters go from xkbcommon into
+  locked, non-dumpable memory and straight to PAM or greetd. The Luau view only
+  sees a bullet count. Clipboard paste and external input methods are off.
+- **Fail closed.** `--wait-ready` returns only after the compositor reports
+  `locked`; a timeout, refusal or disconnect is a failure, never an unlocked
+  screen. Suspend hooks can wait on it.
+- **No surprises.** Core dumps off, refuses to run as root, no network, no
+  home-directory reads in greeter mode.
+
+## Install
+
+On Arch, build the local package in `packaging/arch` with `makepkg` (it is not
+published anywhere). It installs the binary, the UI under `/usr/share/clasp`,
+the lock PAM policy and examples, and switches no service or display manager.
+From source you need Rust (see `rust-toolchain.toml`), a C compiler, pkg-config
+and the Wayland, xkbcommon, fontconfig and PAM development libraries.
 
 ```sh
-nice -n 10 cargo build --locked -j2
-nice -n 10 bash tools/check.sh
-# Container root only; creates and removes a throwaway account and PAM fixtures:
-nice -n 10 bash tools/check-pam.sh
+git clone https://github.com/nacre-desktop/clasp.git
+cd clasp
+CLASP_UI_DIR=/usr/share/clasp/ui cargo build --release --locked
+./target/release/clasp --check        # headless render, no compositor needed
+sudo install -Dm755 target/release/clasp /usr/local/bin/clasp
+sudo install -d /usr/share/clasp && sudo cp -r ui assets /usr/share/clasp/
 ```
 
-In an isolated graphical session with its own `clasp-lock` PAM policy:
+Install IBM Plex Sans through your distribution for the intended look; Clasp
+falls back to DejaVu, and `clasp greet` refuses to start with no usable font.
+The lock screen's moon and lock icons come from Material Symbols Rounded; without
+that font they show as words.
+
+Then follow [Setup](docs/setup.md): the `/etc/pam.d/clasp-lock` policy, the
+greetd `config.toml` line, and the hypridle or swayidle hooks.
+
+## Quick start: lock
 
 ```sh
-clasp lock --wait-ready --wallpaper /private/snapshot/wallpaper.png \
-  --palette /private/snapshot/palette.json --scale 1.5
+# PAM policy for the lock (once, as root):
+printf '%s\n' 'auth required pam_unix.so' 'account required pam_unix.so' | sudo tee /etc/pam.d/clasp-lock
+
+# Lock now, and return when the screen is really locked:
+clasp lock --wait-ready --wallpaper ~/Pictures/wall.png --palette palette.json --scale 1.25
 ```
 
-`--wait-ready` returns only after the compositor's `locked` event; its owned
-client remains running. Concurrent callers share one owner per `WAYLAND_DISPLAY`
-through a private socket in `$XDG_RUNTIME_DIR/clasp`; each waits for that owner's
-real readiness. Both environment variables must be set; display names must be
-simple filenames (letters, digits, `-`, `_`, `.`). A refused, disconnected or
-timed-out request fails. Plain `clasp lock` fails if an owner already exists.
-On owner disconnect (EOF or reset), a waiting caller retries ownership once
-within its 15-second budget; a replacement requires a fresh compositor `locked` and authentication.
-Once unlock is decided, the old owner stops sending readiness. Escape clears and
-cancels authentication; Enter responds to the current PAM prompt. Tab/Shift+Tab
-move focus. F12 or the keyboard-layout control cycles the compositor-provided
-XKB layouts locally. Clipboard and external IME input are disabled. Compose/dead
-keys that produce a Unicode scalar use native xkbcommon composition. Add
-`--reduced-motion` for a static blurred wallpaper.
+`clasp --help` prints every option:
 
-In the future disposable greetd/Cage environment, with root-owned package assets
-at `/usr/share/clasp/{ui,assets}` and `GREETD_SOCK` supplied by greetd:
-
-```sh
+```text
+clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion]
 clasp greet
+clasp --check
 ```
 
-The greeter reads only system Wayland session entries and the fixed administrator
-appearance export. Type a username and press Enter; respond to each PAM prompt
-or acknowledge information/errors with Enter. Tab reaches the session picker;
-Enter opens it, Tab/Shift+Tab choose, Enter selects. Escape cancels and returns
-to username. C0003 must prove real Cage/greetd handoff before deployment.
+Without `--wallpaper` and `--palette` you get a neutral solid background and
+the packaged palette. The wallpaper is never part of the lock decision: if it
+fails to decode, the screen is still locked, just plain.
 
-Power controls appear only when logind reports permission without an interactive
-polkit challenge. They require confirmation and use logind through `busctl`.
-Install the IBM Plex Sans font through the system's font package for the intended
-typography; the font resolver falls back when unavailable.
+## Quick start: greeter
 
-- [Design](docs/DESIGN.md): architecture, recovery and M0–M4 gates.
-- [M3 package and adoption plan](docs/M3.md): switch, rollback and trust period.
-- [Owner decisions](docs/OPEN-QUESTIONS.md).
-- [M1 appearance export contract](docs/appearance-export.md); reader implemented, exporter deferred.
+`/etc/greetd/config.toml`:
 
-Nacre's existing production Hyprlock preparation stays in Nacre until the
-design's M3 trust/cleanup deadline. Clasp does not duplicate that renderer.
+```ini
+[default_session]
+command = "env XKB_DEFAULT_LAYOUT=<your layout> cage -s -m last -- clasp greet"
+user = "greeter"
+```
+
+The login screen uses the machine's keyboard layout: copy the X11 layout and
+variant from `localectl status` into `XKB_DEFAULT_LAYOUT` and
+`XKB_DEFAULT_VARIANT` (for example `no` on a Norwegian machine). Drop the
+`env …` part for `us`. The lock screen always uses the session's own layout.
+Packaged UI and assets are expected root-owned at
+`/usr/share/clasp/{ui,assets}`. Details and the appearance export are in
+[Setup](docs/setup.md).
+
+<!-- media: media/clasp-greet.png — greeter in Cage: username field, session picker open, two sessions listed -->
+
+## How the family fits together
+
+```text
+greetd ── cage ── clasp greet          before login
+                      │
+your compositor (nacre-niri, niri, Hyprland …)
+   ├── nacre shell                     the desktop (optional)
+   └── clasp lock                      inside the session, on idle or lid close
+bead      the UI framework Clasp draws with (MIT)
+orient    the palette format Clasp reads (palette.json, formatVersion 1)
+```
+
+Nacre will export the current wallpaper and palette to a root-owned path so the
+greeter matches the desktop; until then the greeter uses the packaged neutral
+theme.
+
+## Status
+
+Clasp is young and not yet anyone's daily lock screen. Lock and greeter
+authenticate correctly in VM tests on niri, nacre-niri and Hyprland with
+password PAM, and a local Arch package has been rehearsed through a full
+SDDM → greetd → SDDM switch in a VM. Not yet done: real-hardware resume and
+multi-monitor checks, fingerprint PAM, screen readers, external input methods,
+and the Nacre appearance exporter. The engineering records are in [docs/](docs/):
+[design](docs/DESIGN.md), [setup](docs/setup.md), [M0 lock](docs/M0.md),
+[M1 greeter](docs/M1.md), [M2 idle and suspend](docs/M2.md),
+[M3 package and adoption plan](docs/M3.md).
+
+## Contributing
+
+```sh
+bash tools/check.sh          # fmt, clippy -D warnings, tests, --check render
+sudo bash tools/check-pam.sh # container root only: creates and removes a test user and PAM fixture
+```
+
+Bead is pinned by exact revision in `crates/clasp/Cargo.toml`.
+
+## License
+
+[GPL-3.0-only](LICENSE). Bead stays MIT and is pinned, not vendored.
