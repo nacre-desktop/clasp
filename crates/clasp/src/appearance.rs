@@ -42,24 +42,28 @@ pub fn greeter() -> (Palette, Option<Wallpaper>) {
 }
 
 fn exported_appearance_system() -> Result<(Palette, Wallpaper), Box<dyn std::error::Error>> {
+    let base = open_path_dir(&system_dir()?, c"appearance", 0)?;
+    exported_appearance_from_dir(base, 0)
+}
+
+/// `/var/lib/clasp`, opened one root-owned component at a time from `/`.
+pub(crate) fn system_dir() -> io::Result<File> {
     let root = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open("/")?;
     let root_meta = root.metadata()?;
     if !root_meta.is_dir() || root_meta.uid() != 0 || root_meta.mode() & 0o022 != 0 {
-        return Err("unsafe filesystem root".into());
+        return Err(io::Error::other("unsafe filesystem root"));
     }
     let var = open_path_dir(&root, c"var", 0)?;
     let lib = open_path_dir(&var, c"lib", 0)?;
-    let clasp = open_path_dir(&lib, c"clasp", 0)?;
-    let base = open_path_dir(&clasp, c"appearance", 0)?;
-    exported_appearance_from_dir(base, 0)
+    open_path_dir(&lib, c"clasp", 0)
 }
 
 /// Test seam opens a temporary directory owned by the requested test uid.
 #[cfg(test)]
-fn exported_appearance_at(
+pub(crate) fn exported_appearance_at(
     export: &Path,
     owner: u32,
 ) -> Result<(Palette, Wallpaper), Box<dyn std::error::Error>> {
@@ -70,7 +74,7 @@ fn exported_appearance_at(
     exported_appearance_from_dir(base, owner)
 }
 
-fn open_path_dir(parent: &File, name: &std::ffi::CStr, owner: u32) -> io::Result<File> {
+pub(crate) fn open_path_dir(parent: &File, name: &std::ffi::CStr, owner: u32) -> io::Result<File> {
     use std::os::fd::AsRawFd;
     let file = openat_file(
         parent.as_raw_fd(),
@@ -166,28 +170,7 @@ fn exported_appearance_from_dir(
         return Err("appearance digest mismatch".into());
     }
     let parsed = validate_export_palette(&palette_bytes)?;
-    // IHDR is the first PNG chunk; only truecolour RGB/RGBA exports are accepted.
-    // The PNG decoder below verifies the signature, chunks and image payload.
-    if !matches!(image_bytes.get(25).copied(), Some(2 | 6)) {
-        return Err("unsupported wallpaper colour type".into());
-    }
-    let mut reader =
-        ImageReader::with_format(io::Cursor::new(&image_bytes), image::ImageFormat::Png);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(16384);
-    limits.max_image_height = Some(16384);
-    limits.max_alloc = Some(512 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader.decode()?;
-    if image.width() == 0
-        || image.height() == 0
-        || image.width() > 16384
-        || image.height() > 16384
-        || u64::from(image.width()) * u64::from(image.height()) > 64_000_000
-    {
-        return Err("invalid wallpaper dimensions".into());
-    }
-    let mut sharp = image
+    let mut sharp = decode_export_png(&image_bytes)?
         .resize(1920, 1920, image::imageops::FilterType::Triangle)
         .to_rgba8();
     let dim = motion_token("dimPercent") / 100.;
@@ -207,7 +190,34 @@ fn exported_appearance_from_dir(
     ))
 }
 
-fn read_export_file(
+/// The contract's wallpaper rules, shared by the greeter and the export writer.
+pub(crate) fn decode_export_png(
+    bytes: &[u8],
+) -> Result<image::DynamicImage, Box<dyn std::error::Error>> {
+    // IHDR is the first PNG chunk; only truecolour RGB/RGBA exports are accepted.
+    // The PNG decoder below verifies the signature, chunks and image payload.
+    if !matches!(bytes.get(25).copied(), Some(2 | 6)) {
+        return Err("unsupported wallpaper colour type".into());
+    }
+    let mut reader = ImageReader::with_format(io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode()?;
+    if image.width() == 0
+        || image.height() == 0
+        || image.width() > 16384
+        || image.height() > 16384
+        || u64::from(image.width()) * u64::from(image.height()) > 64_000_000
+    {
+        return Err("invalid wallpaper dimensions".into());
+    }
+    Ok(image)
+}
+
+pub(crate) fn read_export_file(
     dirfd: i32,
     name: &std::ffi::CStr,
     limit: u64,
@@ -230,7 +240,7 @@ fn read_export_file(
     Ok(bytes)
 }
 
-fn openat_file(dirfd: i32, name: &std::ffi::CStr, flags: i32) -> io::Result<File> {
+pub(crate) fn openat_file(dirfd: i32, name: &std::ffi::CStr, flags: i32) -> io::Result<File> {
     use std::os::fd::FromRawFd;
     let fd = unsafe { libc::openat(dirfd, name.as_ptr(), flags) };
     if fd < 0 {

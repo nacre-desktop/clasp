@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 mod appearance;
 mod auth;
+mod export;
 mod greet;
 mod greet_ipc;
 mod keyboard;
@@ -89,9 +90,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args == ["greet"] {
         return greet::run();
     }
+    if let [command, uid] = &args[..]
+        && command == "export-appearance"
+    {
+        // Root-run by clasp-appearance@UID.service; its errors are fixed strings or errnos.
+        match export::run(uid.parse()?) {
+            Ok(name) => println!("clasp export-appearance: exported {name}"),
+            Err(error) => {
+                eprintln!("clasp export-appearance: rejected: {error}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     if args.is_empty() || args == ["--help"] {
         println!(
-            "clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion]\nclasp greet\nclasp --check\nExperimental private-session build. No installation or idle integration."
+            "clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion]\nclasp greet\nclasp export-appearance UID\nclasp --check\nExperimental private-session build. No installation or idle integration."
         );
         return Ok(());
     }

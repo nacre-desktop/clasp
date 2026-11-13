@@ -1,0 +1,11 @@
+# Installed, not enabled. Grant UID 1000 the login appearance export (docs/appearance-export.md):
+#   install -d -m 700 -o <user> -g <group> /var/lib/clasp/inbox/1000
+#   systemctl enable --now clasp-appearance@1000.path
+[Unit]
+Description=Clasp login appearance inbox of UID %i
+
+[Path]
+PathExists=/var/lib/clasp/inbox/%i/ready
+
+[Install]
+WantedBy=paths.target

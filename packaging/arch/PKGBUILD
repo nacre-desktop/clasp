@@ -1,7 +1,8 @@
 # LOCAL build only: never upload this package (AUR, repositories) or tag it. See docs/M3.md.
 # Build a reviewed commit of this repository as a non-root user:
 #   CLASP_COMMIT=<full sha> makepkg --cleanbuild
-# The package installs files only: it enables no service and switches no display manager.
+# The package installs files only: it enables no service (the appearance units ship disabled)
+# and switches no display manager.
 pkgname=clasp
 pkgver=0.1.0
 pkgrel=1
@@ -41,5 +42,7 @@ package() {
   install -Dm644 ui/*.luau -t "$pkgdir/usr/share/clasp/ui"
   install -Dm644 assets/*.json -t "$pkgdir/usr/share/clasp/assets"
   install -Dm644 packaging/arch/clasp-lock.pam "$pkgdir/etc/pam.d/clasp-lock"
+  install -Dm644 packaging/arch/clasp-appearance@.{path,service} -t "$pkgdir/usr/lib/systemd/system"
+  install -dm755 "$pkgdir/var/lib/clasp/inbox" "$pkgdir/var/lib/clasp/appearance/generations"
   install -Dm644 packaging/arch/examples/* -t "$pkgdir/usr/share/doc/clasp/examples"
 }
