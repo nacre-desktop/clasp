@@ -178,7 +178,7 @@ pub enum WorkerEvent {
     Finished(u8),
 }
 
-pub fn read_prompt(stream: &mut UnixStream) -> io::Result<WorkerEvent> {
+pub fn read_prompt<R: Read>(stream: &mut R) -> io::Result<WorkerEvent> {
     let (kind, payload) = read_frame(stream)?;
     if kind == 5 {
         if payload.len() != 1 || payload[0] > 2 {
@@ -401,7 +401,7 @@ fn write_frame(stream: &mut UnixStream, kind: u8, body: &[u8]) -> io::Result<()>
     stream.write_all(&(body.len() as u32).to_be_bytes())?;
     stream.write_all(body)
 }
-fn read_header(stream: &mut UnixStream) -> io::Result<(u8, usize)> {
+fn read_header<R: Read>(stream: &mut R) -> io::Result<(u8, usize)> {
     let mut head = [0u8; 5];
     stream.read_exact(&mut head)?;
     let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
@@ -410,7 +410,7 @@ fn read_header(stream: &mut UnixStream) -> io::Result<(u8, usize)> {
     }
     Ok((head[0], len))
 }
-fn read_frame(stream: &mut UnixStream) -> io::Result<(u8, Vec<u8>)> {
+fn read_frame<R: Read>(stream: &mut R) -> io::Result<(u8, Vec<u8>)> {
     let (kind, len) = read_header(stream)?;
     let mut body = vec![0; len];
     stream.read_exact(&mut body)?;

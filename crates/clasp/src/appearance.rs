@@ -239,7 +239,7 @@ fn openat_file(dirfd: i32, name: &std::ffi::CStr, flags: i32) -> io::Result<File
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn validate_export_palette(bytes: &[u8]) -> Result<Palette, Box<dyn std::error::Error>> {
+pub fn validate_export_palette(bytes: &[u8]) -> Result<Palette, Box<dyn std::error::Error>> {
     let document: ExportPalette = serde_json::from_slice(bytes)?;
     if document.format_version != 1 || !matches!(document.mode.as_str(), "dark" | "light") {
         return Err("invalid palette document".into());

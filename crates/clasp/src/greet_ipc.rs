@@ -19,7 +19,7 @@ const MAX_STEPS: usize = 64;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum Response {
+pub enum Response {
     Success,
     Error {
         error_type: String,
@@ -333,7 +333,7 @@ fn write_frame(stream: &mut UnixStream, payload: &[u8]) -> io::Result<()> {
     stream.write_all(&(payload.len() as u32).to_ne_bytes())?;
     stream.write_all(payload)
 }
-fn read_response(stream: &mut UnixStream) -> io::Result<Response> {
+pub fn read_response<R: Read>(stream: &mut R) -> io::Result<Response> {
     let mut n = [0; 4];
     stream.read_exact(&mut n)?;
     let len = u32::from_ne_bytes(n) as usize;
@@ -347,7 +347,7 @@ fn read_response(stream: &mut UnixStream) -> io::Result<Response> {
 fn quote(text: &str) -> String {
     serde_json::to_string(text).expect("string serialization cannot fail")
 }
-fn escaped_len(bytes: &[u8]) -> usize {
+pub fn escaped_len(bytes: &[u8]) -> usize {
     bytes
         .iter()
         .map(|b| {
@@ -361,7 +361,7 @@ fn escaped_len(bytes: &[u8]) -> usize {
         })
         .sum()
 }
-fn write_escaped<W: Write>(out: &mut W, bytes: &[u8]) -> io::Result<()> {
+pub fn write_escaped<W: Write>(out: &mut W, bytes: &[u8]) -> io::Result<()> {
     // The source byte is transient in a register/stack slot during this loop;
     // encoded scratch bytes are explicitly erased even when a write fails.
     for &b in bytes {

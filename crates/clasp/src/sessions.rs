@@ -176,7 +176,7 @@ fn unsupported(name: String, reason: &str) -> Session {
     }
 }
 
-fn parse_desktop(text: &str) -> Option<std::collections::HashMap<String, String>> {
+pub fn parse_desktop(text: &str) -> Option<std::collections::HashMap<String, String>> {
     let mut group = false;
     let mut result = std::collections::HashMap::new();
     for raw in text.lines() {
@@ -228,7 +228,10 @@ fn bool_key(kv: &std::collections::HashMap<String, String>, key: &str) -> bool {
     kv.get(key).is_some_and(|v| v == "true")
 }
 
-fn localized_name(kv: &std::collections::HashMap<String, String>, locale: &str) -> Option<String> {
+pub fn localized_name(
+    kv: &std::collections::HashMap<String, String>,
+    locale: &str,
+) -> Option<String> {
     let (without_encoding, modifier) = locale
         .split_once('@')
         .map_or((locale, None), |(a, b)| (a, Some(b)));
@@ -308,7 +311,11 @@ fn executable(path: &Path) -> bool {
 
 /// Parse desktop Exec words (never a shell command) and apply the field-code
 /// rules relevant to a login with no files or URLs supplied by the user.
-fn parse_exec(input: &str, name: &str, desktop_file: &str) -> Result<Vec<String>, &'static str> {
+pub fn parse_exec(
+    input: &str,
+    name: &str,
+    desktop_file: &str,
+) -> Result<Vec<String>, &'static str> {
     if !input.is_ascii() {
         return Err("Exec is not ASCII");
     }
@@ -404,7 +411,7 @@ fn parse_exec(input: &str, name: &str, desktop_file: &str) -> Result<Vec<String>
     Ok(out)
 }
 
-fn shell_quote(s: &str) -> String {
+pub fn shell_quote(s: &str) -> String {
     if s.is_empty() {
         return "''".into();
     }
@@ -421,17 +428,8 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    #[test]
-    fn quote_matrix_survives_posix_shell() {
-        let args = [
-            "",
-            "has space",
-            "it's",
-            "$HOME",
-            "`touch /tmp/clasp-nope`",
-            "a;b",
-            "line\nbreak",
-        ];
+    fn survives_posix_shell(args: &[String]) {
+        // greetd joins the command vector with spaces and runs it via `sh -c`.
         let quoted: Vec<_> = args.iter().map(|s| shell_quote(s)).collect();
         let script = format!("printf '%s\\0' {}", quoted.join(" "));
         let output = Command::new("/bin/sh")
@@ -447,6 +445,44 @@ mod tests {
             .collect();
         got.pop();
         assert_eq!(got, args);
+    }
+
+    #[test]
+    fn quote_matrix_survives_posix_shell() {
+        survives_posix_shell(&[
+            "".into(),
+            "has space".into(),
+            "it's".into(),
+            "$HOME".into(),
+            "`touch /tmp/clasp-nope`".into(),
+            "a;b".into(),
+            "line\nbreak".into(),
+        ]);
+    }
+
+    #[test]
+    fn generated_arguments_survive_posix_shell() {
+        // 4000 deterministic pseudo-random arguments over shell metacharacters,
+        // whitespace, quotes, escapes and non-ASCII (NUL is rejected upstream).
+        let alphabet: Vec<char> = "'\"\\$`;&|<>(){}*?#~ \t\n\r!=%^[]:a-Zøé€".chars().collect();
+        let mut state = 0x9e37_79b9_u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize
+        };
+        for _ in 0..20 {
+            let batch: Vec<String> = (0..200)
+                .map(|_| {
+                    let len = next() % 12;
+                    (0..len)
+                        .map(|_| alphabet[next() % alphabet.len()])
+                        .collect()
+                })
+                .collect();
+            survives_posix_shell(&batch);
+        }
     }
 
     #[test]

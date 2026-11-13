@@ -1,0 +1,60 @@
+[package]
+name = "clasp-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+libc = "0.2"
+zeroize = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+bead-render = { git = "https://github.com/nacre-desktop/bead", rev = "63f5b20839fae450cf98e030fa54c6b95fe59a01", default-features = false }
+
+# Standalone: the product workspace stays on its pinned stable toolchain.
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "greetd_response"
+path = "fuzz_targets/greetd_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pam_frame"
+path = "fuzz_targets/pam_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "desktop_entry"
+path = "fuzz_targets/desktop_entry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "palette_json"
+path = "fuzz_targets/palette_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "secret_escape"
+path = "fuzz_targets/secret_escape.rs"
+test = false
+doc = false
+bench = false
