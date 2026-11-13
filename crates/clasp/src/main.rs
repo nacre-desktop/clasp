@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+mod a11y;
 mod appearance;
 mod auth;
 mod export;
@@ -87,8 +88,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args == ["--check"] {
         return check();
     }
-    if args == ["greet"] {
-        return greet::run();
+    if args.first().is_some_and(|a| a == "greet") {
+        return match &args[1..] {
+            [] => greet::run(true),
+            [flag] if flag == "--no-accessibility" => greet::run(false),
+            _ => Err("unknown option".into()),
+        };
     }
     if let [command, uid] = &args[..]
         && command == "export-appearance"
@@ -105,7 +110,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if args.is_empty() || args == ["--help"] {
         println!(
-            "clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion]\nclasp greet\nclasp export-appearance UID\nclasp --check\nExperimental private-session build. No installation or idle integration."
+            "clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion] [--no-accessibility]\nclasp greet [--no-accessibility]\nclasp export-appearance UID\nclasp --check\nCLASP_NO_ACCESSIBILITY=1 also disables the screen-reader tree.\nExperimental private-session build. No installation or idle integration."
         );
         return Ok(());
     }
@@ -117,6 +122,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         palette: None,
         scale: 1.,
         reduced_motion: false,
+        accessibility: true,
         ready: None,
     };
     let mut wait = false;
@@ -125,6 +131,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         match args[i].as_str() {
             "--wait-ready" => wait = true,
             "--reduced-motion" => options.reduced_motion = true,
+            "--no-accessibility" => options.accessibility = false,
             "--wallpaper" | "--palette" | "--scale" => {
                 i += 1;
                 let value = args.get(i).ok_or("missing option value")?;

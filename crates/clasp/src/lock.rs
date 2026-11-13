@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Real ext-session-lock owner. Only a current PAM success can call unlock.
 use crate::{
+    a11y::{self, A11y},
     appearance::{self, Backdrop, Wallpaper},
     auth::Attempt,
     keyboard::{Key, Keyboard},
@@ -41,6 +42,7 @@ pub struct Options {
     pub palette: Option<PathBuf>,
     pub scale: f32,
     pub reduced_motion: bool,
+    pub accessibility: bool,
     pub ready: Option<std::os::unix::net::UnixStream>,
 }
 struct Output {
@@ -89,6 +91,7 @@ struct App {
     power_result: Option<Receiver<bool>>,
     confirm: Option<u32>,
     reveal: f32,
+    a11y: Option<A11y>,
 }
 
 pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
@@ -112,6 +115,8 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let palette = appearance::palette(options.palette.as_deref());
     let wallpaper_rx = appearance::load(options.wallpaper.clone());
     let now = Instant::now();
+    // Lock acquisition and unlock never wait on the accessibility thread.
+    let a11y = a11y::enabled(options.accessibility).then(A11y::new);
     let mut app = App {
         compositor: CompositorState::bind(&globals, &qh)?,
         outputs: OutputState::new(&globals, &qh),
@@ -147,6 +152,7 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
         power_result: None,
         confirm: None,
         reveal: 0.,
+        a11y,
     };
     app.owner = Some(SessionLockState::new(&globals, &qh).lock(&qh)?);
     for output in app.outputs.outputs() {
@@ -216,6 +222,15 @@ impl App {
     fn healthy(&self) -> bool {
         !self.surfaces.is_empty() && self.surfaces.iter().all(|s| s.healthy)
     }
+    fn focusable(&self, index: u32) -> bool {
+        match index {
+            0 => true,
+            1 => self.keyboard.as_ref().is_some_and(|k| k.layout_count() > 1),
+            2 => self.can_power.0,
+            3 => self.can_power.1,
+            _ => false,
+        }
+    }
     fn cancel(&mut self) {
         self.secret.clear();
         self.attempt = None;
@@ -246,22 +261,22 @@ impl App {
                 self.focus = 0;
             }
             Key::Tab(reverse) => {
+                let mut next = self.focus;
+                loop {
+                    next = (next + if reverse { 3 } else { 1 }) % 4;
+                    if self.focusable(next) {
+                        break;
+                    }
+                }
+                self.key(Key::Focus(next));
+            }
+            Key::Focus(index) if self.focusable(index) => {
                 self.secret.clear();
                 self.confirm = None;
                 if let Some(k) = &mut self.keyboard {
                     k.reset();
                 }
-                loop {
-                    self.focus = (self.focus + if reverse { 3 } else { 1 }) % 4;
-                    if self.focus == 0
-                        || (self.focus == 1
-                            && self.keyboard.as_ref().is_some_and(|k| k.layout_count() > 1))
-                        || (self.focus == 2 && self.can_power.0)
-                        || (self.focus == 3 && self.can_power.1)
-                    {
-                        break;
-                    }
-                }
+                self.focus = index;
             }
             Key::Layout => {
                 self.secret.clear();
@@ -334,6 +349,7 @@ impl App {
         self.dirty();
     }
     fn tick(&mut self, qh: &QueueHandle<Self>) {
+        self.a11y_actions();
         if let Ok(caps) = self.power_caps.try_recv() {
             self.can_power = caps;
             self.dirty();
@@ -455,6 +471,27 @@ impl App {
             }
         }
     }
+    /// Screen-reader Focus/Click requests take the keyboard path; Click never
+    /// reaches the password pearl, so no request can submit a secret.
+    fn a11y_actions(&mut self) {
+        let Some(actions) = self.a11y.as_mut().map(A11y::actions) else {
+            return;
+        };
+        for (target, click) in actions {
+            let view = self.surfaces.iter().find_map(|o| o.view.as_ref());
+            let index = match view.and_then(|v| a11y::target(v.nodes(), target)) {
+                Some("password-pearl") => 0,
+                Some("layout-toggle") => 1,
+                Some("restart") => 2,
+                Some("poweroff") => 3,
+                _ => continue,
+            };
+            self.key(Key::Focus(index));
+            if click && index > 0 && self.focus == index {
+                self.key(Key::Enter);
+            }
+        }
+    }
     fn paint(
         &mut self,
         index: usize,
@@ -467,36 +504,28 @@ impl App {
             .as_ref()
             .map_or(index == 0, |s| s == output.lock.wl_surface());
         let (hour, minute, period, date) = clock();
+        let count = self
+            .secret
+            .as_bytes()
+            .iter()
+            .filter(|b| **b & 0xc0 != 0x80)
+            .count();
+        let caps = self.keyboard.as_ref().is_some_and(Keyboard::caps);
+        let layout = self
+            .keyboard
+            .as_ref()
+            .map(Keyboard::layout)
+            .unwrap_or_else(|| "Keyboard".into());
         let model = BTreeMap::from([
             ("hour".into(), Value::Text(hour)),
             ("minute".into(), Value::Text(minute)),
             ("period".into(), Value::Text(period)),
             ("date".into(), Value::Text(date)),
-            (
-                "bullets".into(),
-                Value::Number(
-                    self.secret
-                        .as_bytes()
-                        .iter()
-                        .filter(|b| **b & 0xc0 != 0x80)
-                        .count() as f64,
-                ),
-            ),
+            ("bullets".into(), Value::Number(count as f64)),
             ("prompt".into(), Value::Text(self.prompt.clone())),
             ("status".into(), Value::Text(self.status.clone())),
-            (
-                "caps".into(),
-                Value::Bool(self.keyboard.as_ref().is_some_and(Keyboard::caps)),
-            ),
-            (
-                "layout".into(),
-                Value::Text(
-                    self.keyboard
-                        .as_ref()
-                        .map(Keyboard::layout)
-                        .unwrap_or_else(|| "Keyboard".into()),
-                ),
-            ),
+            ("caps".into(), Value::Bool(caps)),
+            ("layout".into(), Value::Text(layout.clone())),
             (
                 "layout_count".into(),
                 Value::Number(self.keyboard.as_ref().map_or(1, Keyboard::layout_count) as f64),
@@ -531,6 +560,28 @@ impl App {
             },
         ))
         .unwrap_or_else(|_| Err("view rendering failed".into()));
+        if active
+            && rendered.is_ok()
+            && let (Some(a11y), Some(view)) = (&mut self.a11y, &output.view)
+        {
+            a11y.publish(
+                view.accessibility_tree(),
+                view.nodes(),
+                a11y::State {
+                    window: "Screen locked",
+                    focus: ["password-pearl", "layout-toggle", "restart", "poweroff"]
+                        [self.focus as usize % 4],
+                    prompt: self.prompt.clone(),
+                    count,
+                    visible: None,
+                    username: None,
+                    caps,
+                    layout,
+                    status: self.status.clone(),
+                    session: String::new(),
+                },
+            );
+        }
         let (buffer, canvas) = self.pool.create_buffer(
             width as i32,
             height as i32,

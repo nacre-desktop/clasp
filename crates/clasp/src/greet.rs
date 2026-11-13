@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Cage-hosted xdg greeter; greetd alone owns login and session creation.
 use crate::{
+    a11y::{self, A11y},
     appearance::{self, Backdrop},
     greet_ipc::{Client, Event},
     keyboard::{Key, Keyboard},
@@ -128,6 +129,7 @@ struct App {
     power_result: Option<Receiver<bool>>,
     confirm: Option<u32>,
     last_clock: Instant,
+    a11y: Option<A11y>,
 }
 fn connect() -> io::Result<Client> {
     let path =
@@ -136,7 +138,7 @@ fn connect() -> io::Result<Client> {
 }
 // Run before creating threads or invoking fontconfig/Bead. The greeter has no
 // user configuration, font cache, or appearance lookup in a home directory.
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(accessibility: bool) -> Result<(), Box<dyn std::error::Error>> {
     if unsafe { libc::getuid() } == 0 {
         return Err("root greeter refused".into());
     }
@@ -223,6 +225,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         power_result: None,
         confirm: None,
         last_clock: now,
+        a11y: a11y::enabled(accessibility).then(A11y::new),
     };
     WaylandSource::new(conn.clone(), queue).insert(event_loop.handle())?;
     while !app.exit {
@@ -242,6 +245,38 @@ fn ensure_usable_font() -> Result<(), NoUsableFont> {
 impl App {
     fn busy(&self) -> bool {
         self.pending.is_some() || self.cancelling
+    }
+    fn focusable(&self, index: u32) -> bool {
+        match index {
+            0 => self.style.is_some(),
+            1 => self.keyboard.as_ref().is_some_and(|k| k.layout_count() > 1),
+            2 => self.can_power.0,
+            3 => self.can_power.1,
+            4 | 5 => true,
+            _ => false,
+        }
+    }
+    /// Screen-reader Focus/Click requests take the keyboard path; Click never
+    /// reaches a text pearl, so no request can submit an answer.
+    fn a11y_actions(&mut self) {
+        let Some(actions) = self.a11y.as_mut().map(A11y::actions) else {
+            return;
+        };
+        for (target, click) in actions {
+            let index = match a11y::target(self.view.nodes(), target) {
+                Some("password-pearl") => 0,
+                Some("layout-toggle") => 1,
+                Some("restart") => 2,
+                Some("poweroff") => 3,
+                Some("username") => 4,
+                Some("session-picker") => 5,
+                _ => continue,
+            };
+            self.key(Key::Focus(index));
+            if click && index != 0 && index != 4 && self.focus == index && !self.picker {
+                self.key(Key::Enter);
+            }
+        }
     }
     fn request(&mut self, op: impl FnOnce(&mut Client) -> io::Result<Outcome> + Send + 'static) {
         if self.busy() {
@@ -323,19 +358,19 @@ impl App {
                 }
             }
             Key::Tab(reverse) => {
-                wipe_answer(&mut self.input, &mut self.visible);
-                self.confirm = None;
+                let mut next = self.focus;
                 loop {
-                    self.focus = (self.focus + if reverse { 5 } else { 1 }) % 6;
-                    if (self.focus != 1
-                        || self.keyboard.as_ref().is_some_and(|k| k.layout_count() > 1))
-                        && (self.focus != 2 || self.can_power.0)
-                        && (self.focus != 3 || self.can_power.1)
-                        && (self.focus != 0 || self.style.is_some())
-                    {
+                    next = (next + if reverse { 5 } else { 1 }) % 6;
+                    if self.focusable(next) {
                         break;
                     }
                 }
+                self.key(Key::Focus(next));
+            }
+            Key::Focus(index) if !self.picker && self.focusable(index) => {
+                wipe_answer(&mut self.input, &mut self.visible);
+                self.confirm = None;
+                self.focus = index;
             }
             Key::Layout => {
                 wipe_answer(&mut self.input, &mut self.visible);
@@ -445,6 +480,7 @@ impl App {
         self.dirty = true;
     }
     fn tick(&mut self, qh: &QueueHandle<Self>) -> Result<(), Box<dyn std::error::Error>> {
+        self.a11y_actions();
         if !self.launching
             && self
                 .auth_started
@@ -579,6 +615,26 @@ impl App {
     fn paint(&mut self, qh: &QueueHandle<Self>) -> Result<(), Box<dyn std::error::Error>> {
         let (w, h) = self.size;
         let (hour, minute, period, date) = crate::lock::clock();
+        let caps = self.keyboard.as_ref().is_some_and(Keyboard::caps);
+        let layout = self
+            .keyboard
+            .as_ref()
+            .map(|k| display(&k.layout(), 64))
+            .unwrap_or_else(|| "Keyboard".into());
+        let session_name = self
+            .sessions
+            .get(self.selected)
+            .map(|s| display(&s.name, 60))
+            .unwrap_or_else(|| "No sessions installed".into());
+        let count = if self.style == Some(PromptStyle::Secret) {
+            self.input
+                .as_bytes()
+                .iter()
+                .filter(|b| **b & 0xc0 != 0x80)
+                .count()
+        } else {
+            0
+        };
         let mut model = BTreeMap::from([
             ("hour".into(), Value::Text(hour)),
             ("minute".into(), Value::Text(minute)),
@@ -594,19 +650,8 @@ impl App {
             ("focus".into(), Value::Number(self.focus as f64)),
             ("active".into(), Value::Bool(true)),
             ("scale".into(), Value::Number(1.)),
-            (
-                "caps".into(),
-                Value::Bool(self.keyboard.as_ref().is_some_and(Keyboard::caps)),
-            ),
-            (
-                "layout".into(),
-                Value::Text(
-                    self.keyboard
-                        .as_ref()
-                        .map(|k| display(&k.layout(), 64))
-                        .unwrap_or_else(|| "Keyboard".into()),
-                ),
-            ),
+            ("caps".into(), Value::Bool(caps)),
+            ("layout".into(), Value::Text(layout.clone())),
             (
                 "layout_count".into(),
                 Value::Number(self.keyboard.as_ref().map_or(1, Keyboard::layout_count) as f64),
@@ -614,15 +659,7 @@ impl App {
             ("can_restart".into(), Value::Bool(self.can_power.0)),
             ("can_power".into(), Value::Bool(self.can_power.1)),
             ("picker".into(), Value::Bool(self.picker)),
-            (
-                "session_name".into(),
-                Value::Text(
-                    self.sessions
-                        .get(self.selected)
-                        .map(|s| display(&s.name, 60))
-                        .unwrap_or_else(|| "No sessions installed".into()),
-                ),
-            ),
+            ("session_name".into(), Value::Text(session_name.clone())),
             (
                 "session_list".into(),
                 Value::Text(
@@ -647,18 +684,7 @@ impl App {
                 ),
             ),
         ]);
-        model.insert(
-            "bullets".into(),
-            Value::Number(if self.style == Some(PromptStyle::Secret) {
-                self.input
-                    .as_bytes()
-                    .iter()
-                    .filter(|b| **b & 0xc0 != 0x80)
-                    .count() as f64
-            } else {
-                0.
-            }),
-        );
+        model.insert("bullets".into(), Value::Number(count as f64));
         let overlay = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || -> Result<_, Box<dyn std::error::Error>> {
                 let scene = self.view.render(w, h, model)?;
@@ -679,6 +705,41 @@ impl App {
             },
         ))
         .unwrap_or_else(|_| Err("view rendering failed".into()))?;
+        if let Some(a11y) = &mut self.a11y {
+            a11y.publish(
+                self.view.accessibility_tree(),
+                self.view.nodes(),
+                a11y::State {
+                    window: "Login",
+                    focus: [
+                        "password-pearl",
+                        "layout-toggle",
+                        "restart",
+                        "poweroff",
+                        "username",
+                        "session-picker",
+                    ][self.focus as usize % 6],
+                    prompt: self.prompt.clone(),
+                    count,
+                    // Echo-on answers and PAM messages are public (SECURITY-REVIEW finding 4).
+                    visible: (self.style.is_some() && self.style != Some(PromptStyle::Secret))
+                        .then(|| self.visible.as_str().to_owned()),
+                    username: Some(self.username.clone()),
+                    caps,
+                    layout,
+                    status: self.status.clone(),
+                    session: if self.picker {
+                        format!(
+                            "{session_name}, {} of {}",
+                            self.selected + 1,
+                            self.sessions.len()
+                        )
+                    } else {
+                        String::new()
+                    },
+                },
+            );
+        }
         let (buffer, canvas) = self.pool.create_buffer(
             w as i32,
             h as i32,

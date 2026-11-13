@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+accesskit = "=0.25.1"
+accesskit_unix = "=0.24.0"
 bead-core = { git = "https://github.com/nacre-desktop/bead", rev = "63f5b20839fae450cf98e030fa54c6b95fe59a01" }
 bead-render = { git = "https://github.com/nacre-desktop/bead", rev = "63f5b20839fae450cf98e030fa54c6b95fe59a01", default-features = false }
 bead-ui = { git = "https://github.com/nacre-desktop/bead", rev = "63f5b20839fae450cf98e030fa54c6b95fe59a01" }

@@ -9,5 +9,5 @@ license = "GPL-3.0-only"
 publish = false
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1

@@ -14,6 +14,7 @@ return {
         layout_next = function(_) end,
         restart = function(_) end,
         poweroff = function(_) end,
+        pick_session = function(_) end,
     },
     computed = {},
 }

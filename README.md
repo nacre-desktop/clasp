@@ -23,6 +23,10 @@ JSON; any compositor that implements `ext-session-lock-v1` can use the lock.
 - **Secrets stay out of the UI layer.** Typed characters go from xkbcommon into
   locked, non-dumpable memory and straight to PAM or greetd. The Luau view only
   sees a bullet count. Clipboard paste and external input methods are off.
+- **Screen readers.** Both screens publish an AccessKit/AT-SPI tree for Orca
+  when an assistive technology is enabled: the password field is a password
+  role with a character count and no text, never a value. Off with
+  `--no-accessibility` or `CLASP_NO_ACCESSIBILITY=1` (see docs/ACCESSIBILITY.md).
 - **Fail closed.** `--wait-ready` returns only after the compositor reports
   `locked`; a timeout, refusal or disconnect is a failure, never an unlocked
   screen. Suspend hooks can wait on it.

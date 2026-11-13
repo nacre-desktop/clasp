@@ -94,6 +94,7 @@ impl View {
             blank(size.0, size.1),
         );
         session.restore_on_start(model);
+        session.set_accessibility_label(if greeter { "Login" } else { "Screen locked" });
         session.set_viewport(size.0, size.1);
         let mut scene = session.reload()?;
         session.check_sources()?;
@@ -142,6 +143,14 @@ impl View {
 
     pub fn state_summary(&self) -> String {
         self.session.state_summary()
+    }
+
+    /// Bead's tree for the committed scene; a11y.rs patches it before publishing.
+    pub fn accessibility_tree(&self) -> accesskit::TreeUpdate {
+        self.session.accessibility_tree()
+    }
+    pub fn nodes(&self) -> &[bead_ui::Node] {
+        self.session.view_nodes()
     }
 }
 

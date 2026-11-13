@@ -17,6 +17,8 @@ pub enum Key {
     Escape,
     Tab(bool),
     Layout,
+    /// Move focus to a control index: Tab's target, or an accessibility Focus request.
+    Focus(u32),
     Ignore,
 }
 
