@@ -21,7 +21,7 @@ real account or physical desktop was used.
 | 5 | Info | `main.rs:26` | Lock mode loads Luau from the compile-time source path (same UID, inside the trust boundary; a missing path fails closed: no healthy frame, no unlock). The package must install root-owned `/usr/share/clasp/ui` and use it, as `greet.rs::system_ui` already does. | Resolved by C0017 (bb69e6b): packages build with `CLASP_UI_DIR=/usr/share/clasp/ui`. |
 | 6 | Info | `secret.rs:67` | If `RLIMIT_MEMLOCK` forbids one locked page, `clasp lock` fails before acquiring the lock and `--wait-ready` exits 1, so the idle manager sees the failure. systemd's 8 MiB default is ample. | Fail-visible by design. |
 | 7 | Info | `keyboard.rs:87` | `raw + 8` on a compositor keycode can overflow only in debug builds (release wraps; xkb rejects the code). The compositor is trusted. | Not changed. |
-| 8 | Info | `greet.rs:446,727` | The greeter exits when greetd refuses a cancel or the compositor configures an absurd size; greetd respawns it (DESIGN section 4 recovery). | Not changed. |
+| 8 | Info | `greet.rs:69,493` | The greeter exits when the compositor configures an absurd size or the greetd connection breaks (since C0025 b81c673: any IPC failure, unexpected error reply or refused cancel shows "Login failed" for 2 s, then exit 1). greetd 0.10.3 then exits itself and systemd restarts greetd.service with a fresh greeter (C0026 VM); five exits within 30 s hit its `StartLimitBurst=5` and leave recovery to another VT (DESIGN section 4). | Not changed. |
 
 No path lets a session unlock without a current PAM success, and no secret
 leak was found. `unlock()` is reached only from `run()` after
