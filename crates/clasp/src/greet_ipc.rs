@@ -278,8 +278,14 @@ impl Client {
             } => {
                 self.authenticated = false;
                 if error_type == "auth_error" {
-                    // greetd 0.10.3 ends this login flow on auth_error; its
-                    // protocol explicitly says cancel_session is unnecessary.
+                    // greetd 0.10.3 keeps the failed session configuring and refuses the next
+                    // create_session, so cancel it like agreety. greetd drops it before
+                    // signalling the exited worker, so an error reply still means cancelled.
+                    if let Response::AuthMessage { .. } =
+                        self.request(r#"{"type":"cancel_session"}"#)?
+                    {
+                        return Err(invalid("unexpected cancel_session response"));
+                    }
                     self.active_user = None;
                     self.steps = 0;
                     self.pending = None;
@@ -502,6 +508,8 @@ mod tests {
                 &mut p,
                 r#"{"type":"error","error_type":"auth_error","description":"denied"}"#,
             );
+            assert_eq!(recv(&mut p)["type"], "cancel_session");
+            success(&mut p);
             assert_eq!(recv(&mut p)["username"], "alice");
             success(&mut p);
             assert_eq!(recv(&mut p)["type"], "start_session");
@@ -538,6 +546,63 @@ mod tests {
         // Account change explicitly cancels the old session before create.
         assert_eq!(c.create("carol").unwrap(), Event::Authenticated);
         t.join().unwrap();
+    }
+
+    /// greetd 0.10.3's context.rs: a failed session stays configuring, so create_session is
+    /// refused until cancel_session, which replies with an error once the worker has exited.
+    fn greetd_0_10_3(mut p: UnixStream, password: &str) {
+        let (mut configuring, mut n): (Option<&str>, _) = (None, [0; 4]);
+        while p.read_exact(&mut n).is_ok() {
+            let mut b = vec![0; u32::from_ne_bytes(n) as usize];
+            p.read_exact(&mut b).unwrap();
+            let req: Value = serde_json::from_slice(&b).unwrap();
+            let (next, reply) = match (req["type"].as_str().unwrap(), configuring) {
+                ("create_session", None) => (
+                    Some("question"),
+                    r#"{"type":"auth_message","auth_message_type":"secret","auth_message":"Password:"}"#,
+                ),
+                ("create_session", Some(_)) => (
+                    configuring,
+                    r#"{"type":"error","error_type":"error","description":"a session is already being configured"}"#,
+                ),
+                ("post_auth_message_response", Some("question")) if req["response"] == password => {
+                    (Some("ready"), r#"{"type":"success"}"#)
+                }
+                ("post_auth_message_response", Some("question")) => (
+                    Some("failed"),
+                    r#"{"type":"error","error_type":"auth_error","description":"pam_authenticate: AUTH_ERR"}"#,
+                ),
+                ("cancel_session", Some("failed")) => (
+                    None,
+                    r#"{"type":"error","error_type":"error","description":"unable to send message: Connection refused (os error 111)"}"#,
+                ),
+                ("cancel_session", _) | ("start_session", Some("ready")) => {
+                    (None, r#"{"type":"success"}"#)
+                }
+                (other, state) => panic!("greetd: unexpected {other} in {state:?}"),
+            };
+            configuring = next;
+            send(&mut p, reply);
+        }
+    }
+
+    #[test]
+    fn wrong_password_then_automatic_retry_logs_in_on_greetd_0_10_3() {
+        let (mut c, p) = pair();
+        let greetd = thread::spawn(move || greetd_0_10_3(p, "right"));
+        let prompt = Event::Prompt(PromptStyle::Secret, "Password:".into());
+        let mut secret = SecretBuffer::new(16).unwrap();
+        assert_eq!(c.create("alice").unwrap(), prompt);
+        assert!(secret.push_utf8("wrong"));
+        assert_eq!(c.respond(&mut secret).unwrap(), Event::Denied);
+        // The greeter's failure path, then its automatic create_session after the backoff.
+        c.cancel().unwrap();
+        assert_eq!(c.create("alice").unwrap(), prompt);
+        assert!(secret.push_utf8("right"));
+        assert_eq!(c.respond(&mut secret).unwrap(), Event::Authenticated);
+        assert!(c.start(&["niri-session".into()], &[]).unwrap());
+        drop(c);
+        greetd.join().unwrap();
     }
 
     #[test]

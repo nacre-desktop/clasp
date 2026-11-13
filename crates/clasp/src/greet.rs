@@ -533,7 +533,7 @@ impl App {
                             self.failure();
                         } else {
                             let username = self.username.clone();
-                            // auth_error clears greetd's active user, so failure's cancel is local.
+                            // The client already cancelled greetd's failed session; this one is local.
                             self.failure();
                             if expired_password {
                                 self.status = EXPIRED_PASSWORD_HINT.into();
