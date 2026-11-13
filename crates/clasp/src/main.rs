@@ -24,7 +24,10 @@ use std::{
 };
 
 fn ui_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ui")
+    // Packages build with CLASP_UI_DIR=/usr/share/clasp/ui; source builds use the checkout.
+    PathBuf::from(
+        option_env!("CLASP_UI_DIR").unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/../../ui")),
+    )
 }
 
 fn protect_process() -> io::Result<()> {

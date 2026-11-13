@@ -1,0 +1,7 @@
+# Append ONE block to /etc/pam.d/greetd, after its auth and session lines.
+# KWallet (kwallet-pam). On niri also start /usr/lib/pam_kwallet_init in the session.
+-auth     optional  pam_kwallet5.so
+-session  optional  pam_kwallet5.so auto_start
+# GNOME Keyring (gnome-keyring), instead of the KWallet block:
+#-auth     optional  pam_gnome_keyring.so
+#-session  optional  pam_gnome_keyring.so auto_start

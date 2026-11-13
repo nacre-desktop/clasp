@@ -1,0 +1,15 @@
+# Example /etc/greetd/config.toml for Clasp. The package does not install or enable it (docs/M3.md).
+# Login keyboard: pass the machine layout from `localectl status` as XKB_DEFAULT_LAYOUT (plus
+# XKB_DEFAULT_VARIANT/_MODEL/_OPTIONS when set), e.g.
+#   command = "env XKB_DEFAULT_LAYOUT=no cage -s -m last -- clasp greet"
+# Leave them unset when localectl reports no X11 layout; Cage then uses us.
+[terminal]
+vt = 1
+switch = true
+
+[general]
+source_profile = false
+
+[default_session]
+command = "cage -s -m last -- clasp greet"
+user = "greeter"
