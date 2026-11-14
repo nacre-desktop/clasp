@@ -85,7 +85,7 @@ struct App {
     last_input: Instant,
     sharp: f32,
     last_tick: Instant,
-    last_clock: Instant,
+    last_clock: libc::time_t,
     power_caps: Receiver<(bool, bool)>,
     can_power: (bool, bool),
     power_result: Option<Receiver<&'static str>>,
@@ -146,7 +146,7 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
         last_input: now - Duration::from_secs(10),
         sharp: 0.,
         last_tick: now,
-        last_clock: now,
+        last_clock: clock_minute(),
         power_caps: crate::power::capabilities(),
         can_power: (false, false),
         power_result: None,
@@ -399,8 +399,9 @@ impl App {
         if old != self.sharp {
             self.dirty();
         }
-        if self.last_clock.elapsed() >= Duration::from_secs(1) {
-            self.last_clock = now;
+        let minute = clock_minute();
+        if self.last_clock != minute {
+            self.last_clock = minute;
             self.dirty();
         }
         let healthy = self.healthy();
@@ -599,13 +600,16 @@ fn submit_starts_attempt(secret_len: usize, healthy: bool, backoff_over: bool) -
     secret_len > 0 && healthy && backoff_over
 }
 
+/// The clock text changes only when this does: UTC offsets are whole minutes.
+pub fn clock_minute() -> libc::time_t {
+    unsafe { libc::time(std::ptr::null_mut()) / 60 }
+}
 pub fn clock() -> (String, String, String, String) {
-    let mut time: libc::time_t = 0;
+    clock_at(unsafe { libc::time(std::ptr::null_mut()) })
+}
+fn clock_at(time: libc::time_t) -> (String, String, String, String) {
     let mut local: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe {
-        libc::time(&mut time);
-        libc::localtime_r(&time, &mut local);
-    }
+    unsafe { libc::localtime_r(&time, &mut local) };
     let format = |f: &std::ffi::CStr| {
         let mut bytes = [0u8; 96];
         let n =
@@ -853,7 +857,16 @@ smithay_client_toolkit::delegate_dispatch2!(App);
 
 #[cfg(test)]
 mod tests {
-    use super::submit_starts_attempt;
+    use super::{clock_at, submit_starts_attempt};
+
+    #[test]
+    fn clock_text_changes_only_with_the_minute() {
+        // Regression: the lock and greeter repainted the full screen every second for an HH:MM clock.
+        let start = 1_790_000_000 / 60 * 60;
+        for time in (start..start + 3 * 3600).step_by(7) {
+            assert_eq!(clock_at(time), clock_at(time / 60 * 60), "{time}");
+        }
+    }
 
     #[test]
     fn pam_starts_only_on_a_non_empty_submit_while_healthy() {

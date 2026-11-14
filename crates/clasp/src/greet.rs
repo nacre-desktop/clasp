@@ -149,7 +149,7 @@ struct App {
     can_power: (bool, bool),
     power_result: Option<Receiver<&'static str>>,
     confirm: Option<u32>,
-    last_clock: Instant,
+    last_clock: libc::time_t,
     a11y: Option<A11y>,
 }
 fn connect() -> io::Result<Client> {
@@ -246,7 +246,7 @@ pub fn run(accessibility: bool) -> Result<(), Box<dyn std::error::Error>> {
         can_power: (false, false),
         power_result: None,
         confirm: None,
-        last_clock: now,
+        last_clock: crate::lock::clock_minute(),
         a11y: a11y::enabled(accessibility).then(A11y::new),
     };
     WaylandSource::new(conn.clone(), queue).insert(event_loop.handle())?;
@@ -621,8 +621,9 @@ impl App {
             self.status = status.into();
             self.dirty = true;
         }
-        if self.last_clock.elapsed() >= Duration::from_secs(1) {
-            self.last_clock = Instant::now();
+        let minute = crate::lock::clock_minute();
+        if self.last_clock != minute {
+            self.last_clock = minute;
             self.dirty = true;
         }
         if self.dirty && !self.pending_frame && self.size.0 > 0 {
