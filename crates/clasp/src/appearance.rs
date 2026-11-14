@@ -6,7 +6,10 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::Path,
     sync::{
         Arc,
@@ -135,25 +138,9 @@ fn exported_appearance_from_dir(
     {
         return Err("invalid appearance generation link".into());
     }
-    let generations = openat_file(
-        base.as_raw_fd(),
-        c"generations",
-        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-    )?;
-    let gen_meta = generations.metadata()?;
-    if !gen_meta.is_dir() || gen_meta.uid() != owner || gen_meta.mode() & 0o022 != 0 {
-        return Err("unsafe generation directory".into());
-    }
+    let generations = open_path_dir(&base, c"generations", owner)?;
     let name = std::ffi::CString::new(&link[PREFIX.len()..])?;
-    let generation = openat_file(
-        generations.as_raw_fd(),
-        &name,
-        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-    )?;
-    let gen_meta = generation.metadata()?;
-    if !gen_meta.is_dir() || gen_meta.uid() != owner || gen_meta.mode() & 0o022 != 0 {
-        return Err("unsafe appearance generation".into());
-    }
+    let generation = open_path_dir(&generations, &name, owner)?;
     let palette_bytes = read_export_file(generation.as_raw_fd(), c"palette.json", 65536, owner)?;
     let image_bytes = read_export_file(
         generation.as_raw_fd(),
@@ -170,24 +157,7 @@ fn exported_appearance_from_dir(
         return Err("appearance digest mismatch".into());
     }
     let parsed = validate_export_palette(&palette_bytes)?;
-    let mut sharp = decode_export_png(&image_bytes)?
-        .resize(1920, 1920, image::imageops::FilterType::Triangle)
-        .to_rgba8();
-    let dim = motion_token("dimPercent") / 100.;
-    for pixel in sharp.pixels_mut() {
-        for channel in &mut pixel.0[..3] {
-            *channel = (f32::from(*channel) * dim) as u8;
-        }
-        pixel.0[3] = 255;
-    }
-    let blurred = image::imageops::blur(&sharp, motion_token("blurRadius"));
-    Ok((
-        parsed,
-        Wallpaper {
-            sharp: Arc::new(sharp),
-            blurred: Arc::new(blurred),
-        },
-    ))
+    Ok((parsed, wallpaper(decode_export_png(&image_bytes)?)))
 }
 
 /// The contract's wallpaper rules, shared by the greeter and the export writer.
@@ -223,6 +193,23 @@ pub(crate) fn read_export_file(
     limit: u64,
     owner: u32,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let (file, len) = owned_file(dirfd, name, limit, owner)?;
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err("export file too large".into());
+    }
+    Ok(bytes)
+}
+
+/// A regular file of `owner` below `dirfd` (`AT_FDCWD` for a path), opened without
+/// following links, not group/other-writable and at most `limit` bytes, with its size.
+fn owned_file(
+    dirfd: i32,
+    name: &std::ffi::CStr,
+    limit: u64,
+    owner: u32,
+) -> io::Result<(File, u64)> {
     let file = openat_file(
         dirfd,
         name,
@@ -230,14 +217,9 @@ pub(crate) fn read_export_file(
     )?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.uid() != owner || meta.mode() & 0o022 != 0 || meta.len() > limit {
-        return Err("invalid export file".into());
+        return Err(io::Error::other("invalid export file"));
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err("export file too large".into());
-    }
-    Ok(bytes)
+    Ok((file, meta.len()))
 }
 
 pub(crate) fn openat_file(dirfd: i32, name: &std::ffi::CStr, flags: i32) -> io::Result<File> {
@@ -347,31 +329,10 @@ pub fn motion_token(name: &str) -> f32 {
     TOKENS[name].as_f64().expect("motion number") as f32
 }
 
-fn owned_file(path: &Path, limit: u64) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file()
-        || meta.uid() != unsafe { libc::getuid() }
-        || meta.mode() & 0o022 != 0
-        || meta.len() > limit
-    {
-        return Err(io::Error::other("invalid user appearance snapshot"));
-    }
-    Ok(file)
-}
-
 pub fn palette(path: Option<&Path>) -> Palette {
     let read = || -> Result<Palette, Box<dyn std::error::Error>> {
-        let mut bytes = Vec::new();
-        owned_file(path.ok_or("no palette")?, 65536)?
-            .take(65537)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > 65536 {
-            return Err("palette too large".into());
-        }
+        let path = std::ffi::CString::new(path.ok_or("no palette")?.as_os_str().as_bytes())?;
+        let bytes = read_export_file(libc::AT_FDCWD, &path, 65536, unsafe { libc::getuid() })?;
         validate_palette_content(
             &bytes,
             &[
@@ -426,11 +387,34 @@ pub struct Wallpaper {
     pub blurred: Arc<RgbaImage>,
 }
 
+/// Dimmed sharp and blurred copies, bounded in CPU and memory cost independently of
+/// the source resolution.
+fn wallpaper(image: image::DynamicImage) -> Wallpaper {
+    let mut sharp = image
+        .resize(1920, 1920, image::imageops::FilterType::Triangle)
+        .to_rgba8();
+    let dim = motion_token("dimPercent") / 100.;
+    for pixel in sharp.pixels_mut() {
+        for channel in &mut pixel.0[..3] {
+            *channel = (f32::from(*channel) * dim) as u8;
+        }
+        pixel.0[3] = 255;
+    }
+    let blurred = image::imageops::blur(&sharp, motion_token("blurRadius"));
+    Wallpaper {
+        sharp: Arc::new(sharp),
+        blurred: Arc::new(blurred),
+    }
+}
+
 pub fn load(path: Option<std::path::PathBuf>) -> Receiver<Option<Wallpaper>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let result = (|| -> Result<Wallpaper, Box<dyn std::error::Error>> {
-            let file = owned_file(&path.ok_or("no wallpaper")?, 32 * 1024 * 1024)?;
+            let path =
+                std::ffi::CString::new(path.ok_or("no wallpaper")?.into_os_string().into_vec())?;
+            let uid = unsafe { libc::getuid() };
+            let (file, _) = owned_file(libc::AT_FDCWD, &path, 32 * 1024 * 1024, uid)?;
             let mut reader = ImageReader::new(io::BufReader::new(file)).with_guessed_format()?;
             let mut limits = image::Limits::default();
             limits.max_image_width = Some(8192);
@@ -441,22 +425,7 @@ pub fn load(path: Option<std::path::PathBuf>) -> Receiver<Option<Wallpaper>> {
             if u64::from(image.width()) * u64::from(image.height()) > 32_000_000 {
                 return Err("wallpaper dimensions".into());
             }
-            // Bound decorative CPU/memory cost independently of source resolution.
-            let mut sharp = image
-                .resize(1920, 1920, image::imageops::FilterType::Triangle)
-                .to_rgba8();
-            let dim = motion_token("dimPercent") / 100.;
-            for pixel in sharp.pixels_mut() {
-                for channel in &mut pixel.0[..3] {
-                    *channel = (f32::from(*channel) * dim) as u8;
-                }
-                pixel.0[3] = 255;
-            }
-            let blurred = image::imageops::blur(&sharp, motion_token("blurRadius"));
-            Ok(Wallpaper {
-                sharp: Arc::new(sharp),
-                blurred: Arc::new(blurred),
-            })
+            Ok(wallpaper(image))
         })()
         .ok();
         let _ = tx.send(result);
