@@ -35,9 +35,11 @@ JSON; any compositor that implements `ext-session-lock-v1` can use the lock.
 
 ## Install
 
-On Arch, build the local package in `packaging/arch` with `makepkg` (it is not
-published anywhere). It installs the binary, the UI under `/usr/share/clasp`,
-the lock PAM policy and examples, and switches no service or display manager.
+On Arch, build the local package from a reviewed commit (it is not published
+anywhere): `cd packaging/arch && CLASP_COMMIT=$(git rev-parse HEAD) makepkg --cleanbuild`,
+then `sudo pacman -U clasp-*.pkg.tar.zst`. It installs the binary, the UI under
+`/usr/share/clasp`, the lock PAM policy and examples, and switches no service or
+display manager.
 From source you need Rust (see `rust-toolchain.toml`), a C compiler, pkg-config
 and the Wayland, xkbcommon, fontconfig and PAM development libraries.
 

@@ -80,6 +80,9 @@ swayidle -w \
   before-sleep 'clasp lock --wait-ready'
 ```
 
+On niri, start it once per session from `config.kdl` with the packaged copy:
+`spawn-at-startup "sh" "/usr/share/doc/clasp/examples/swayidle.sh"`.
+
 **Hyprland** with hypridle (`inhibit_sleep = 3` is required so hypridle waits for
 Clasp's readiness):
 
@@ -121,6 +124,8 @@ command = "cage -s -m last -- clasp greet"
 user = "greeter"
 ```
 
+- Enable it from a text console with `sudo systemctl enable --force greetd.service`
+  (it takes the display-manager alias; switch and rollback: [M3](M3.md)).
 - `cage -s` keeps VT switching available; `-m last` uses one output.
 - greetd supplies `GREETD_SOCK`; Clasp needs nothing else from the environment.
 - The greeter account must not run as root. Clasp refuses root.
