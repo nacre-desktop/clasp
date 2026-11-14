@@ -377,6 +377,20 @@ mod tests {
         out.extend_from_slice(&(!crc).to_be_bytes());
         out
     }
+    /// 16000 x 16000 RGBA needs 1 GiB: refused by the decoder limits, never allocated.
+    fn huge_png() -> Vec<u8> {
+        let mut header = 16000u32.to_be_bytes().repeat(2);
+        header.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        for part in [
+            chunk(b"IHDR", &header),
+            chunk(b"IDAT", &[0x78, 0x9c, 3, 0]),
+            chunk(b"IEND", &[]),
+        ] {
+            png.extend(part);
+        }
+        png
+    }
     fn chunk_types(png: &[u8]) -> Vec<String> {
         let (mut at, mut types) = (8, Vec::new());
         while at + 8 <= png.len() {
@@ -468,23 +482,13 @@ mod tests {
             .unwrap();
         let text = String::from_utf8(palette()).unwrap();
         let bad_colour = text.replacen("\"surface\": \"", "\"surface\": \"#", 1);
-        let mut huge = b"\x89PNG\r\n\x1a\n".to_vec();
-        let mut header = 16000u32.to_be_bytes().repeat(2);
-        header.extend_from_slice(&[8, 6, 0, 0, 0]);
-        for part in [
-            chunk(b"IHDR", &header),
-            chunk(b"IDAT", &[0x78, 0x9c, 3, 0]),
-            chunk(b"IEND", &[]),
-        ] {
-            huge.extend(part);
-        }
         for (case, png, palette) in [
             (
                 "malformed png",
                 b"\x89PNG\r\n\x1a\nnot an image".to_vec(),
                 palette(),
             ),
-            ("huge dimensions", huge, palette()),
+            ("huge dimensions", huge_png(), palette()),
             ("palette colour", png(40), bad_colour.into_bytes()),
             ("empty palette", png(40), Vec::new()),
         ] {
@@ -600,20 +604,7 @@ mod tests {
                     .set_len(WALLPAPER_LIMIT + 1)
                     .unwrap(),
                 "malformed png" => replace(&wallpaper, b"\x89PNG\r\n\x1a\nnot an image"),
-                "huge dimensions" => {
-                    // 16000 x 16000 RGBA needs 1 GiB: refused by the decoder limits, never allocated.
-                    let mut header = 16000u32.to_be_bytes().repeat(2);
-                    header.extend_from_slice(&[8, 6, 0, 0, 0]);
-                    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-                    for part in [
-                        chunk(b"IHDR", &header),
-                        chunk(b"IDAT", &[0x78, 0x9c, 3, 0]),
-                        chunk(b"IEND", &[]),
-                    ] {
-                        png.extend(part);
-                    }
-                    replace(&wallpaper, &png);
-                }
+                "huge dimensions" => replace(&wallpaper, &huge_png()),
                 "palette colour" => replace(
                     &palette_json,
                     text.replacen("\"surface\": \"", "\"surface\": \"#", 1)

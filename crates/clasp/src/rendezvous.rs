@@ -322,6 +322,32 @@ mod tests {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
     }
+    /// A waiting caller that retries ownership once the current owner goes away.
+    fn retrying_caller(runtime: &Runtime) -> std::thread::JoinHandle<io::Result<Rendezvous>> {
+        let caller = runtime.open();
+        let path = runtime.0.clone();
+        std::thread::spawn(move || {
+            caller.retry_with(Instant::now() + Duration::from_secs(2), || {
+                Rendezvous::at(&path, "wayland-1")
+            })
+        })
+    }
+    /// The retrying caller owns the display and answers a late caller only once locked.
+    fn assert_took_over(waiter: std::thread::JoinHandle<io::Result<Rendezvous>>) {
+        let mut replacement = waiter.join().unwrap().unwrap();
+        assert!(replacement.is_owner());
+        let mut late = UnixStream::connect(&replacement.path).unwrap();
+        late.set_nonblocking(true).unwrap();
+        replacement.poll(false);
+        assert_eq!(
+            late.read(&mut [0]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        replacement.poll(true);
+        let mut byte = [0];
+        late.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, *b"L");
+    }
     #[test]
     fn real_socket_reply_eof_garbage_and_timeout() {
         for (reply, delay) in [
@@ -356,13 +382,7 @@ mod tests {
         for unlocking in [false, true] {
             let runtime = Runtime::new();
             let mut owner = runtime.open();
-            let caller = runtime.open();
-            let path = runtime.0.clone();
-            let waiter = std::thread::spawn(move || {
-                caller.retry_with(Instant::now() + Duration::from_secs(2), || {
-                    Rendezvous::at(&path, "wayland-1")
-                })
-            });
+            let waiter = retrying_caller(&runtime);
             let deadline = Instant::now() + Duration::from_secs(1);
             while owner.callers.is_empty() {
                 owner.poll(false);
@@ -375,32 +395,14 @@ mod tests {
                 assert!(!waiter.is_finished());
             }
             drop(owner);
-            let mut replacement = waiter.join().unwrap().unwrap();
-            assert!(replacement.is_owner());
-            let mut late = UnixStream::connect(&replacement.path).unwrap();
-            late.set_nonblocking(true).unwrap();
-            replacement.poll(false);
-            assert_eq!(
-                late.read(&mut [0]).unwrap_err().kind(),
-                io::ErrorKind::WouldBlock
-            );
-            replacement.poll(true);
-            let mut byte = [0];
-            late.read_exact(&mut byte).unwrap();
-            assert_eq!(byte, *b"L");
+            assert_took_over(waiter);
         }
     }
     #[test]
     fn unaccepted_connection_retries_owner_exit_without_readiness() {
         let runtime = Runtime::new();
         let owner = runtime.open();
-        let caller = runtime.open();
-        let path = runtime.0.clone();
-        let waiter = std::thread::spawn(move || {
-            caller.retry_with(Instant::now() + Duration::from_secs(2), || {
-                Rendezvous::at(&path, "wayland-1")
-            })
-        });
+        let waiter = retrying_caller(&runtime);
         // Observe a queued connection without accepting it: listener close
         // produces ECONNRESET, whereas closing an accepted stream gives EOF.
         let mut pending = libc::pollfd {
@@ -411,19 +413,7 @@ mod tests {
         assert_eq!(unsafe { libc::poll(&mut pending, 1, 1000) }, 1);
         assert_ne!(pending.revents & libc::POLLIN, 0);
         drop(owner);
-        let mut replacement = waiter.join().unwrap().unwrap();
-        assert!(replacement.is_owner());
-        let mut late = UnixStream::connect(&replacement.path).unwrap();
-        late.set_nonblocking(true).unwrap();
-        replacement.poll(false);
-        assert_eq!(
-            late.read(&mut [0]).unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
-        replacement.poll(true);
-        let mut byte = [0];
-        late.read_exact(&mut byte).unwrap();
-        assert_eq!(byte, *b"L");
+        assert_took_over(waiter);
     }
     #[test]
     fn stop_closes_pending_and_late_callers_without_readiness() {
