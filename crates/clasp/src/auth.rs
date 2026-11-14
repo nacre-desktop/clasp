@@ -10,7 +10,7 @@ use std::{
         fd::AsRawFd,
         unix::{net::UnixStream, process::CommandExt},
     },
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::mpsc::{self, Receiver},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -35,7 +35,7 @@ impl Attempt {
         let fd = worker.as_raw_fd();
         let mut read_stream = stream.try_clone()?;
         let parent = std::process::id();
-        let mut command = Command::new(std::env::current_exe()?);
+        let mut command = crate::self_command();
         command
             .arg("--pam-worker")
             .stdin(Stdio::null())

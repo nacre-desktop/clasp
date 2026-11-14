@@ -111,8 +111,9 @@ pub fn read_frame(frame: &mut impl Read) -> Result<(DynamicImage, Vec<u8>)> {
     Ok((image, palette))
 }
 
-fn decode_command() -> io::Result<Command> {
-    let mut command = Command::new(std::env::current_exe()?);
+fn decode_command() -> Command {
+    // The running image, like main's self_command (this file is also built into fuzz/).
+    let mut command = Command::new("/proc/self/exe");
     command.env_clear();
     #[cfg(not(test))]
     command.arg("decode-appearance");
@@ -121,14 +122,14 @@ fn decode_command() -> io::Result<Command> {
     command
         .args(["--exact", "export::tests::decode_child"])
         .env("CLASP_DECODE_CHILD", "1");
-    Ok(command)
+    command
 }
 
 /// Runs the decode step as `uid` (and the inbox's group; no capabilities, inside the unit's
 /// sandbox) and reads its frame back. Only the inbox descriptor and the pipe are inherited.
 fn decode_as(uid: u32, inbox: &File) -> Result<(DynamicImage, Vec<u8>)> {
     let (mut reader, writer) = io::pipe()?;
-    let mut command = decode_command()?;
+    let mut command = decode_command();
     command
         .uid(uid)
         .gid(inbox.metadata()?.gid())

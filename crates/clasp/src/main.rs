@@ -32,6 +32,14 @@ fn ui_root() -> PathBuf {
     )
 }
 
+/// This running image again, never its path: a package upgrade replaces or deletes the
+/// installed file under a running lock, and the PAM worker must match the lock's version.
+fn self_command() -> Command {
+    let mut command = Command::new("/proc/self/exe");
+    command.arg0("clasp");
+    command
+}
+
 fn protect_process() -> io::Result<()> {
     if unsafe { libc::getuid() != libc::geteuid() || libc::getgid() != libc::getegid() } {
         return Err(io::Error::new(
@@ -73,6 +81,8 @@ fn report_error(error: &(dyn std::error::Error + 'static), stderr: &mut impl io:
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // A self-spawn from /proc/self/exe is named "exe"; keep `clasp` for ps, pgrep and the journal.
+    unsafe { libc::prctl(libc::PR_SET_NAME, c"clasp".as_ptr()) };
     protect_process()?;
     std::panic::set_hook(Box::new(|_| {
         eprintln!("clasp: internal failure; authentication cancelled")
@@ -185,7 +195,7 @@ fn wait_ready(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let (mut caller, owner) = UnixStream::pair()?;
     caller.set_read_timeout(Some(Duration::from_secs(15)))?;
     let fd = owner.as_raw_fd();
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = self_command();
     command
         .args(args.into_iter().filter(|a| a != "--wait-ready"))
         .args(["--ready-fd", "3"])
@@ -285,6 +295,40 @@ mod tests {
         assert_eq!(
             stderr,
             b"clasp greet: no usable font found; install a font package (e.g. ttf-dejavu)\n"
+        );
+    }
+
+    /// An upgrade while locked deletes the running binary's path (C0032 check 2a); a self-spawn
+    /// from a deleted copy must still start this image.
+    #[test]
+    fn self_spawn_survives_a_deleted_binary() {
+        const CHILD: &str = "CLASP_SELF_SPAWN_CHILD";
+        let rerun = |command: &mut std::process::Command, mode: &str| {
+            command
+                .args(["--exact", "tests::self_spawn_survives_a_deleted_binary"])
+                .env(CHILD, mode)
+                .output()
+                .unwrap()
+        };
+        let output = match std::env::var(CHILD).as_deref() {
+            Ok("respawned") => return,
+            Ok("copy") => {
+                std::fs::remove_file(std::env::current_exe().unwrap()).unwrap();
+                rerun(&mut super::self_command(), "respawned")
+            }
+            _ => {
+                let exe = std::env::current_exe().unwrap();
+                let copy = exe.with_file_name(format!("clasp-self-spawn-{}", std::process::id()));
+                std::fs::hard_link(&exe, &copy).unwrap();
+                let output = rerun(&mut std::process::Command::new(&copy), "copy");
+                let _ = std::fs::remove_file(&copy);
+                output
+            }
+        };
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }
