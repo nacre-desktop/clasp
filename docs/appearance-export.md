@@ -1,10 +1,8 @@
 # Clasp appearance export
 
-This is the M1 input contract for Nacre's wallpaper-change export. M0 does not
-install an exporter, create the system path, or read this path. M0 lock mode
-reads only the logged-in user's current wallpaper snapshot and the Orient
-`colors` map; it does not pass notification, media, widget, or other dashboard
-snapshot fields to Clasp.
+The greeter's appearance contract and its [writer](#writer). Lock mode never
+reads this path: it takes the logged-in user's own wallpaper and Orient palette,
+and no notification, media, widget or other dashboard fields.
 
 ## Files and validation
 
@@ -68,11 +66,10 @@ so a wallpaper change cannot mix an image and palette from different updates.
 Failed writes leave the previous generation selected. Only the privileged narrow
 writer below writes the system target.
 
-Lock mode may use a private user snapshot before M1 exists. Its wallpaper is
-decoration over Clasp's already opaque frame: it never gates `locked`
-readiness, has a safe opaque first frame, and is omitted if it cannot be
-validated. Blur/sharp transitions also never expose desktop pixels; reduced
-motion selects a static image state.
+Lock mode's `--wallpaper` is decoration over Clasp's already opaque frame: it
+never gates `locked` readiness, has a safe opaque first frame, and is omitted if
+it cannot be validated. Blur/sharp transitions also never expose desktop pixels;
+reduced motion selects a static image state.
 
 ## Writer
 

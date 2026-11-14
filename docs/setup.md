@@ -5,16 +5,10 @@ the idle and suspend hooks that call the lock. Each works without the others.
 
 ## 1. Build and install
 
-```sh
-CLASP_UI_DIR=/usr/share/clasp/ui cargo build --release --locked
-./target/release/clasp --check
-sudo install -Dm755 target/release/clasp /usr/local/bin/clasp
-sudo install -d /usr/share/clasp && sudo cp -r ui assets /usr/share/clasp/
-```
-
-`--check` renders the UI on the CPU with no compositor and exits; use it to
-confirm fonts and assets are found. Install IBM Plex Sans (Arch: a font package
-that provides it; DejaVu is the fallback).
+Install the local Arch package or build from source as in the
+[README](../README.md#install), fonts included. `clasp --check` renders the UI
+on the CPU with no compositor and exits; use it to confirm fonts and assets are
+found.
 
 ## 2. Lock screen
 
@@ -57,6 +51,7 @@ clasp lock --wait-ready --wallpaper /path/wall.png --palette /path/palette.json 
 | `--palette FILE` | Orient palette JSON, `formatVersion` 1. Without it the packaged palette is used. |
 | `--scale N` | 1.0 to 1.5. |
 | `--reduced-motion` | Static blurred wallpaper, no sharpen or fade. |
+| `--no-accessibility` | No screen-reader tree ([accessibility](ACCESSIBILITY.md)); also `CLASP_NO_ACCESSIBILITY=1`. |
 
 Several callers (idle timer, `loginctl lock-session`, lid close) can race. They
 share one owner per `WAYLAND_DISPLAY` through a socket in `$XDG_RUNTIME_DIR/clasp`;
@@ -166,9 +161,9 @@ administrator export exists:
 ```
 
 Root-owned, one immutable generation, validated for ownership, size (PNG 1 to
-16384 px per side, 64 megapixels, 128 MiB), palette roles and contrast. Nacre's
-exporter that writes this is not implemented yet; you can create a generation by
-hand following [appearance-export.md](appearance-export.md).
+16384 px per side, 64 megapixels, 128 MiB), palette roles and contrast. The
+root-run `clasp export-appearance` writes it from a pair the user stages; enabling
+that is one owner step per user ([writer](appearance-export.md#writer)).
 
 ## 5. Check it works
 
@@ -184,7 +179,7 @@ hand following [appearance-export.md](appearance-export.md).
 
 - Password PAM only; no fingerprint or smart-card flows yet (PAM modules that
   need extra prompts are handled, but untested).
-- No screen reader or external IME support.
+- No external IME support.
 - A local Arch package exists (`packaging/arch`, unpublished); the display-manager
   switch is a manual step from a text console ([M3](M3.md)).
 - Post-resume presentation on real hardware is unverified.

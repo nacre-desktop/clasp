@@ -1,7 +1,7 @@
 # CLASP-A11Y — screen-reader support without weakening the secret boundary
 
 Design draft 2026-11-13 (read-only research by a Claude agent for the Clasp lead; M4 gate). Scope: Orca via AT-SPI on the lock
-screen and the greeter. Status: design only; nothing built. Line refs: Clasp `origin/main`
+screen and the greeter. Status: implemented in C0023 (section 5). Line refs: Clasp `origin/main`
 ae4b36e, Bead rev `63f5b20` (pinned in crates/clasp/Cargo.toml:10), AccessKit crates from
 Bead's lock file (accesskit 0.25.1, accesskit_unix 0.24.0, accesskit_atspi_common 0.21.0).
 

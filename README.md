@@ -71,8 +71,9 @@ clasp lock --wait-ready --wallpaper ~/Pictures/wall.png --palette palette.json -
 `clasp --help` prints every option:
 
 ```text
-clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion]
-clasp greet
+clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion] [--no-accessibility]
+clasp greet [--no-accessibility]
+clasp export-appearance UID
 clasp --check
 ```
 
@@ -90,13 +91,10 @@ command = "env XKB_DEFAULT_LAYOUT=<your layout> cage -s -m last -- clasp greet"
 user = "greeter"
 ```
 
-The login screen uses the machine's keyboard layout: copy the X11 layout and
-variant from `localectl status` into `XKB_DEFAULT_LAYOUT` and
-`XKB_DEFAULT_VARIANT` (for example `no` on a Norwegian machine). Drop the
-`env …` part for `us`. The lock screen always uses the session's own layout.
-Packaged UI and assets are expected root-owned at
-`/usr/share/clasp/{ui,assets}`. Details and the appearance export are in
-[Setup](docs/setup.md).
+Copy the machine's layout from `localectl status` (for example `no`), or drop the
+`env …` part for `us`; the lock screen always uses the session's own layout.
+Details, including the root-owned `/usr/share/clasp/{ui,assets}` and the
+appearance export, are in [Setup](docs/setup.md).
 
 <!-- media: media/clasp-greet.png — greeter in Cage: username field, session picker open, two sessions listed -->
 
@@ -112,9 +110,10 @@ bead      the UI framework Clasp draws with (MIT)
 orient    the palette format Clasp reads (palette.json, formatVersion 1)
 ```
 
-Nacre will export the current wallpaper and palette to a root-owned path so the
-greeter matches the desktop; until then the greeter uses the packaged neutral
-theme.
+`clasp export-appearance` publishes a wallpaper and palette the user stages to a
+root-owned path, so the greeter matches the desktop
+([appearance export](docs/appearance-export.md)); Nacre's staging step is still to
+come. Without an export the greeter uses the packaged neutral theme.
 
 ## Status
 
@@ -122,8 +121,8 @@ Clasp is young and not yet anyone's daily lock screen. Lock and greeter
 authenticate correctly in VM tests on niri, nacre-niri and Hyprland with
 password PAM, and a local Arch package has been rehearsed through a full
 SDDM → greetd → SDDM switch in a VM. Not yet done: real-hardware resume and
-multi-monitor checks, fingerprint PAM, screen readers, external input methods,
-and the Nacre appearance exporter. The engineering records are in [docs/](docs/):
+multi-monitor checks, fingerprint PAM, external input methods, and Nacre's side
+of the appearance export. The engineering records are in [docs/](docs/):
 [design](docs/DESIGN.md), [setup](docs/setup.md), [M0 lock](docs/M0.md),
 [M1 greeter](docs/M1.md), [M2 idle and suspend](docs/M2.md),
 [M3 package and adoption plan](docs/M3.md).
