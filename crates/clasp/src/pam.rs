@@ -76,19 +76,13 @@ unsafe extern "C" {
 pub fn serve_worker(mut stream: UnixStream) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(60)))?;
     stream.set_write_timeout(Some(Duration::from_secs(60)))?;
-    if unsafe { libc::getuid() } != unsafe { libc::geteuid() }
-        || unsafe { libc::getgid() } != unsafe { libc::getegid() }
-    {
-        write_result(&mut stream, 2)?;
-        return Ok(());
-    }
-    let uid = unsafe { libc::getuid() };
     // Linux-PAM otherwise falls back to "other" when a service is missing.
-    if !dedicated_policy_available() {
-        write_result(&mut stream, 2)?;
-        return Ok(());
+    if unsafe { libc::getuid() != libc::geteuid() || libc::getgid() != libc::getegid() }
+        || !dedicated_policy_available()
+    {
+        return write_result(&mut stream, 2);
     }
-    let username = current_username(uid)?;
+    let username = current_username(unsafe { libc::getuid() })?;
     let mut context = Conversation {
         stream: &mut stream,
         prompts: 0,
@@ -112,8 +106,7 @@ pub fn serve_worker(mut stream: UnixStream) -> io::Result<()> {
                 pam_end(handle, start);
             }
         }
-        write_result(&mut stream, 2)?;
-        return Ok(());
+        return write_result(&mut stream, 2);
     }
     let mut status = unsafe { pam_authenticate(handle, PAM_SILENT | PAM_DISALLOW_NULL_AUTHTOK) };
     if status == PAM_SUCCESS && !same_identity(handle, &username) {
@@ -242,111 +235,9 @@ unsafe extern "C" fn conversation(
         return PAM_CONV_ERR;
     }
     for index in 0..count as usize {
-        let msg = unsafe { *messages.add(index) };
-        if msg.is_null() {
+        let Some(response) = answer(ctx, unsafe { *messages.add(index) }) else {
             wipe_responses(&mut out);
             return PAM_CONV_ERR;
-        }
-        let message = unsafe { (*msg).msg };
-        let text_len = if message.is_null() {
-            0
-        } else {
-            unsafe { libc::strnlen(message, MAX_FRAME + 1) }
-        };
-        if text_len > MAX_FRAME {
-            wipe_responses(&mut out);
-            return PAM_CONV_ERR;
-        }
-        let text = if text_len == 0 {
-            &[][..]
-        } else {
-            unsafe { std::slice::from_raw_parts(message.cast::<u8>(), text_len) }
-        };
-        let (kind, answer) = match unsafe { (*msg).msg_style } {
-            PROMPT_OFF | PROMPT_ON => {
-                let kind = if unsafe { (*msg).msg_style } == PROMPT_OFF {
-                    1
-                } else {
-                    2
-                };
-                if write_frame(ctx.stream, kind, text).is_err() {
-                    wipe_responses(&mut out);
-                    return PAM_CONV_ERR;
-                }
-                let (reply_kind, length) = match read_header(ctx.stream) {
-                    Ok(v) => v,
-                    Err(_) => {
-                        wipe_responses(&mut out);
-                        return PAM_CONV_ERR;
-                    }
-                };
-                if reply_kind != 0x80 {
-                    wipe_responses(&mut out);
-                    return PAM_CONV_ERR;
-                }
-                let mut bytes = match crate::secret::SecretBuffer::new(MAX_FRAME) {
-                    Ok(v) => v,
-                    Err(_) => {
-                        wipe_responses(&mut out);
-                        return PAM_CONV_ERR;
-                    }
-                };
-                if bytes.read_exact_from(ctx.stream, length).is_err()
-                    || bytes.as_bytes().contains(&0)
-                {
-                    wipe_responses(&mut out);
-                    return PAM_CONV_ERR;
-                }
-                (kind, Some(bytes))
-            }
-            TEXT_INFO | ERROR_MSG => {
-                let kind = if unsafe { (*msg).msg_style } == TEXT_INFO {
-                    3
-                } else {
-                    4
-                };
-                if write_frame(ctx.stream, kind, text).is_err() {
-                    wipe_responses(&mut out);
-                    return PAM_CONV_ERR;
-                }
-                // Every message is acknowledged so repeated/info-only exchanges
-                // have bounded framing and cancellation semantics.
-                match read_header(ctx.stream) {
-                    Ok((0x81, 0)) => (),
-                    _ => {
-                        wipe_responses(&mut out);
-                        return PAM_CONV_ERR;
-                    }
-                }
-                (kind, None)
-            }
-            _ => {
-                wipe_responses(&mut out);
-                return PAM_CONV_ERR;
-            }
-        };
-        let _ = kind;
-        let response = match answer {
-            None => PamResponse {
-                resp: ptr::null_mut(),
-                resp_retcode: 0,
-            },
-            Some(bytes) => {
-                let secret = bytes.as_bytes();
-                let mem = unsafe { libc::malloc(secret.len() + 1) }.cast::<u8>();
-                if mem.is_null() {
-                    wipe_responses(&mut out);
-                    return PAM_CONV_ERR;
-                }
-                unsafe {
-                    ptr::copy_nonoverlapping(secret.as_ptr(), mem, secret.len());
-                    *mem.add(secret.len()) = 0;
-                }
-                PamResponse {
-                    resp: mem.cast(),
-                    resp_retcode: 0,
-                }
-            }
         };
         out.push(response);
     }
@@ -364,6 +255,65 @@ unsafe extern "C" fn conversation(
         *responses = raw;
     }
     PAM_SUCCESS
+}
+
+/// Relays one PAM message to the UI; `None` fails the whole conversation.
+fn answer(ctx: &mut Conversation<'_>, msg: *const PamMessage) -> Option<PamResponse> {
+    if msg.is_null() {
+        return None;
+    }
+    let (style, message) = unsafe { ((*msg).msg_style, (*msg).msg) };
+    let text_len = if message.is_null() {
+        0
+    } else {
+        unsafe { libc::strnlen(message, MAX_FRAME + 1) }
+    };
+    if text_len > MAX_FRAME {
+        return None;
+    }
+    let text = if text_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(message.cast::<u8>(), text_len) }
+    };
+    match style {
+        PROMPT_OFF | PROMPT_ON => {
+            write_frame(ctx.stream, if style == PROMPT_OFF { 1 } else { 2 }, text).ok()?;
+            let (0x80, length) = read_header(ctx.stream).ok()? else {
+                return None;
+            };
+            let mut bytes = crate::secret::SecretBuffer::new(MAX_FRAME).ok()?;
+            if bytes.read_exact_from(ctx.stream, length).is_err() || bytes.as_bytes().contains(&0) {
+                return None;
+            }
+            let secret = bytes.as_bytes();
+            let mem = unsafe { libc::malloc(secret.len() + 1) }.cast::<u8>();
+            if mem.is_null() {
+                return None;
+            }
+            unsafe {
+                ptr::copy_nonoverlapping(secret.as_ptr(), mem, secret.len());
+                *mem.add(secret.len()) = 0;
+            }
+            Some(PamResponse {
+                resp: mem.cast(),
+                resp_retcode: 0,
+            })
+        }
+        TEXT_INFO | ERROR_MSG => {
+            write_frame(ctx.stream, if style == TEXT_INFO { 3 } else { 4 }, text).ok()?;
+            // Every message is acknowledged so repeated/info-only exchanges
+            // have bounded framing and cancellation semantics.
+            let Ok((0x81, 0)) = read_header(ctx.stream) else {
+                return None;
+            };
+            Some(PamResponse {
+                resp: ptr::null_mut(),
+                resp_retcode: 0,
+            })
+        }
+        _ => None,
+    }
 }
 
 fn current_username(uid: libc::uid_t) -> io::Result<CString> {
