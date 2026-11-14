@@ -125,6 +125,7 @@ worked (no EPERM, `SystemCallFilter` lists `setuid`/`setgid`). Symlinks, root-ow
   Clasp cannot wipe memory it hands to libpam (DESIGN section 3).
 - Not fuzzed: xkb keymaps and Wayland events (compositor-trusted), PNG/JPEG
   decoding (bounded by `image` limits; the lock decodes off the auth path).
-- Physical seat only: the new submit-time PAM start on real hardware, VT
-  switching while locked, DPMS/resume first frame, hotplug and USB keyboard
-  replug mid-attempt (DESIGN section 8).
+- Physical seat only: the new submit-time PAM start on real hardware, the
+  first frame after a real resume, physical hotplug and hardware USB replug
+  (DESIGN section 8). A VM covered VT switching, DPMS, output changes and USB
+  replug ([M2 C0029](M2.md#lock-robustness-matrix-c0029)).
