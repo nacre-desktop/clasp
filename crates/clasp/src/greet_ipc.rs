@@ -90,16 +90,8 @@ impl Client {
         })();
         // Erase immediately after the last write, before waiting on greetd.
         secret.clear();
-        match sent {
-            Ok(()) => {
-                let response = read_response(&mut self.stream);
-                self.event_result(response)
-            }
-            Err(e) => {
-                self.poison();
-                Err(e)
-            }
-        }
+        let response = sent.and_then(|()| read_response(&mut self.stream));
+        self.event_result(response)
     }
 
     pub fn acknowledge(&mut self) -> io::Result<Event> {
@@ -109,14 +101,9 @@ impl Client {
     }
 
     pub fn cancel(&mut self) -> io::Result<()> {
-        if self.active_user.is_none() {
-            self.authenticated = false;
-            self.steps = 0;
-            self.pending = None;
-            return Ok(());
+        if self.active_user.is_some() {
+            return self.cancel_remote();
         }
-        self.cancel_remote()?;
-        self.active_user = None;
         self.authenticated = false;
         self.steps = 0;
         self.pending = None;
@@ -126,13 +113,9 @@ impl Client {
     /// Cancel greetd's globally configuring session, including one owned by a
     /// different Client while its authentication request is in flight.
     pub fn cancel_remote(&mut self) -> io::Result<()> {
-        let response = match self.request(r#"{"type":"cancel_session"}"#) {
-            Ok(response) => response,
-            Err(error) => {
-                self.poison();
-                return Err(error);
-            }
-        };
+        let response = self
+            .request(r#"{"type":"cancel_session"}"#)
+            .inspect_err(|_| self.poison())?;
         if !matches!(response, Response::Success) {
             self.poison();
             return Err(invalid("greetd rejected cancel_session"));
@@ -173,29 +156,13 @@ impl Client {
                 return Err(invalid("invalid session environment"));
             }
         }
-        let mut body = String::from("{\"type\":\"start_session\",\"cmd\":[");
-        for (i, item) in cmd.iter().enumerate() {
-            if i != 0 {
-                body.push(',');
-            }
-            body.push_str(&quote(item));
-        }
-        body.push_str("],\"env\":[");
-        for (i, item) in env.iter().enumerate() {
-            if i != 0 {
-                body.push(',');
-            }
-            body.push_str(&quote(item));
-        }
-        body.push_str("]}");
-        let response = match self.request(&body) {
-            Ok(v) => v,
-            Err(e) => {
-                self.poison();
-                return Err(e);
-            }
-        };
-        match response {
+        let list = |items: &[String]| items.iter().map(|s| quote(s)).collect::<Vec<_>>().join(",");
+        let body = format!(
+            "{{\"type\":\"start_session\",\"cmd\":[{}],\"env\":[{}]}}",
+            list(cmd),
+            list(env)
+        );
+        match self.request(&body).inspect_err(|_| self.poison())? {
             Response::Success => {
                 self.active_user = None;
                 self.authenticated = false;
@@ -236,19 +203,9 @@ impl Client {
     }
 
     fn event_result(&mut self, result: io::Result<Response>) -> io::Result<Event> {
-        match result {
-            Ok(v) => match self.event(v) {
-                Ok(e) => Ok(e),
-                Err(e) => {
-                    self.poison();
-                    Err(e)
-                }
-            },
-            Err(e) => {
-                self.poison();
-                Err(e)
-            }
-        }
+        result
+            .and_then(|v| self.event(v))
+            .inspect_err(|_| self.poison())
     }
 
     fn event(&mut self, v: Response) -> io::Result<Event> {
