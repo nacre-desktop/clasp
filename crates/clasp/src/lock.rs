@@ -10,7 +10,7 @@ use crate::{
     view::View,
 };
 use bead_core::Value;
-use bead_render::{Damage, PixelFormat, Renderer, RendererKind, ShmTarget};
+use bead_render::{Renderer, RendererKind};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     output::{OutputHandler, OutputState},
@@ -88,7 +88,7 @@ struct App {
     last_clock: Instant,
     power_caps: Receiver<(bool, bool)>,
     can_power: (bool, bool),
-    power_result: Option<Receiver<bool>>,
+    power_result: Option<Receiver<&'static str>>,
     confirm: Option<u32>,
     reveal: f32,
     a11y: Option<A11y>,
@@ -354,13 +354,8 @@ impl App {
             self.can_power = caps;
             self.dirty();
         }
-        if let Some(result) = self.power_result.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.status = if result {
-                "Power action requested"
-            } else {
-                "Power action denied"
-            }
-            .into();
+        if let Some(status) = self.power_result.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.status = status.into();
             self.power_result = None;
             self.dirty();
         }
@@ -504,12 +499,7 @@ impl App {
             .as_ref()
             .map_or(index == 0, |s| s == output.lock.wl_surface());
         let (hour, minute, period, date) = clock();
-        let count = self
-            .secret
-            .as_bytes()
-            .iter()
-            .filter(|b| **b & 0xc0 != 0x80)
-            .count();
+        let count = self.secret.char_count();
         let caps = self.keyboard.as_ref().is_some_and(Keyboard::caps);
         let layout = self
             .keyboard
@@ -536,27 +526,14 @@ impl App {
             ("can_restart".into(), Value::Bool(self.can_power.0)),
             ("can_power".into(), Value::Bool(self.can_power.1)),
         ]);
-        let mut overlay = vec![0; width as usize * height as usize * 4];
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-            || -> Result<(), Box<dyn std::error::Error>> {
+            || -> Result<Vec<u8>, Box<dyn std::error::Error>> {
                 let scene = output
                     .view
                     .as_mut()
                     .ok_or("view unavailable")?
                     .render(width, height, model)?;
-                self.renderer.prepare(&scene, 1.)?;
-                self.renderer.render(
-                    &scene,
-                    ShmTarget {
-                        bytes: &mut overlay,
-                        width,
-                        height,
-                        scale: 1.,
-                        format: PixelFormat::Rgba,
-                    },
-                    Damage::full(width, height),
-                )?;
-                Ok(())
+                crate::view::rasterize(&mut *self.renderer, &scene, width, height)
             },
         ))
         .unwrap_or_else(|_| Err("view rendering failed".into()));
@@ -588,31 +565,15 @@ impl App {
             width as i32 * 4,
             wayland_client::protocol::wl_shm::Format::Xrgb8888,
         )?;
-        let background = self.palette.get("background")?;
-        for pixel in canvas.as_chunks_mut::<4>().0 {
-            pixel.copy_from_slice(&background);
-        }
-        if let Some(backdrop) = &output.backdrop {
-            backdrop.paint(canvas, self.sharp, self.reveal);
-        }
-        if rendered.is_ok() {
-            for (out, front) in canvas
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(overlay.as_chunks::<4>().0)
-            {
-                let alpha = u16::from(front[3]);
-                for c in 0..3 {
-                    out[c] = (u16::from(front[c]) + u16::from(out[c]) * (255 - alpha) / 255)
-                        .min(255) as u8;
-                }
-            }
-        }
-        for pixel in canvas.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-            pixel[3] = 255;
-        }
+        crate::view::compose(
+            canvas,
+            self.palette.get("background")?,
+            output
+                .backdrop
+                .as_ref()
+                .map(|b| (b, self.sharp, self.reveal)),
+            rendered.as_deref().ok(),
+        );
         output.lock.wl_surface().frame(
             qh,
             smithay_client_toolkit::compositor::FrameCallbackData(output.lock.wl_surface().clone()),
@@ -626,7 +587,7 @@ impl App {
         output.pending_frame = true;
         output.dirty = false;
         output.healthy = rendered.is_ok();
-        rendered
+        rendered.map(drop)
     }
 }
 

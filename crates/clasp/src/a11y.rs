@@ -321,11 +321,7 @@ mod tests {
         for ch in CANARY.chars() {
             secret.push_codepoint(ch as u32);
         }
-        let count = secret
-            .as_bytes()
-            .iter()
-            .filter(|b| **b & 0xc0 != 0x80)
-            .count();
+        let count = secret.char_count();
         let mut view = View::new(crate::ui_root(), crate::appearance::palette(None)).unwrap();
         let model = BTreeMap::from([
             ("bullets".into(), Value::Number(count as f64)),

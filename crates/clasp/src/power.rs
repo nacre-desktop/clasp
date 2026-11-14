@@ -30,13 +30,16 @@ pub fn capabilities() -> Receiver<(bool, bool)> {
     });
     rx
 }
-pub fn request(restart: bool) -> Receiver<bool> {
+/// Sends the status line to show once logind answers.
+pub fn request(restart: bool) -> Receiver<&'static str> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(call(
-            if restart { "Reboot" } else { "PowerOff" },
-            &["b", "false"],
-        ));
+        let requested = call(if restart { "Reboot" } else { "PowerOff" }, &["b", "false"]);
+        let _ = tx.send(if requested {
+            "Power action requested"
+        } else {
+            "Power action denied"
+        });
     });
     rx
 }

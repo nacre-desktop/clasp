@@ -214,7 +214,7 @@ fn wait_ready(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
 
 fn check() -> Result<(), Box<dyn std::error::Error>> {
     use bead_core::Value;
-    use bead_render::{Damage, PixelFormat, RendererKind, ShmTarget};
+    use bead_render::RendererKind;
     use std::collections::BTreeMap;
     let mut view = view::View::new(ui_root(), appearance::palette(None))?;
     let mut renderer = bead_render::renderer(RendererKind::Cpu)?;
@@ -259,19 +259,7 @@ fn check() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("required auth content was not rendered".into());
             }
         }
-        renderer.prepare(&scene, 1.)?;
-        let mut pixels = vec![0; 1280 * 960 * 4];
-        renderer.render(
-            &scene,
-            ShmTarget {
-                bytes: &mut pixels,
-                width: 1280,
-                height: 960,
-                scale: 1.,
-                format: PixelFormat::Rgba,
-            },
-            Damage::full(1280, 960),
-        )?;
+        view::rasterize(&mut *renderer, &scene, 1280, 960)?;
         if view.state_summary().contains("clasp-boundary-sentinel") {
             return Err("secret boundary violated".into());
         }

@@ -174,6 +174,14 @@ impl SecretBuffer {
     pub fn as_bytes(&self) -> &[u8] {
         unsafe { slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
+
+    /// Typed characters (UTF-8 scalars), the only figure the UI may show.
+    pub fn char_count(&self) -> usize {
+        self.as_bytes()
+            .iter()
+            .filter(|b| **b & 0xc0 != 0x80)
+            .count()
+    }
 }
 
 impl Drop for SecretBuffer {

@@ -11,7 +11,7 @@ use crate::{
     view::View,
 };
 use bead_core::Value;
-use bead_render::{Damage, PixelFormat, Renderer, RendererKind, ShmTarget};
+use bead_render::{Renderer, RendererKind};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     output::{OutputHandler, OutputState},
@@ -56,9 +56,6 @@ type Reply = (Client, io::Result<Outcome>);
 const EXPIRED_PASSWORD_HINT: &str = "Password expired. Change it on tty2 (Ctrl+Alt+F2).";
 fn take_retry(user: &mut Option<String>, now: Instant, after: Instant) -> Option<String> {
     if now >= after { user.take() } else { None }
-}
-fn cancel_retry(user: &mut Option<String>) {
-    *user = None;
 }
 fn text_blocked(busy: bool, retry_scheduled: bool, now: Instant, retry_after: Instant) -> bool {
     busy || retry_scheduled || now < retry_after
@@ -134,7 +131,7 @@ struct App {
     auth_started: Option<Instant>,
     power_caps: Receiver<(bool, bool)>,
     can_power: (bool, bool),
-    power_result: Option<Receiver<bool>>,
+    power_result: Option<Receiver<&'static str>>,
     confirm: Option<u32>,
     last_clock: Instant,
     a11y: Option<A11y>,
@@ -330,7 +327,7 @@ impl App {
     }
     fn failure(&mut self) {
         self.launching = false;
-        cancel_retry(&mut self.retry_user);
+        self.retry_user = None;
         self.retrying = false;
         self.cancel();
         self.retry = Instant::now() + Duration::from_secs(1);
@@ -354,7 +351,7 @@ impl App {
         }
         match key {
             Key::Escape => {
-                cancel_retry(&mut self.retry_user);
+                self.retry_user = None;
                 self.retrying = false;
                 self.cancel();
                 self.status.clear();
@@ -608,14 +605,9 @@ impl App {
             self.can_power = caps;
             self.dirty = true;
         }
-        if let Some(result) = self.power_result.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some(status) = self.power_result.as_ref().and_then(|r| r.try_recv().ok()) {
             self.power_result = None;
-            self.status = if result {
-                "Power action requested"
-            } else {
-                "Power action denied"
-            }
-            .into();
+            self.status = status.into();
             self.dirty = true;
         }
         if self.last_clock.elapsed() >= Duration::from_secs(1) {
@@ -642,11 +634,7 @@ impl App {
             .map(|s| display(&s.name, 60))
             .unwrap_or_else(|| "No sessions installed".into());
         let count = if self.style == Some(PromptStyle::Secret) {
-            self.input
-                .as_bytes()
-                .iter()
-                .filter(|b| **b & 0xc0 != 0x80)
-                .count()
+            self.input.char_count()
         } else {
             0
         };
@@ -703,20 +691,7 @@ impl App {
         let overlay = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || -> Result<_, Box<dyn std::error::Error>> {
                 let scene = self.view.render(w, h, model)?;
-                self.renderer.prepare(&scene, 1.)?;
-                let mut overlay = vec![0; w as usize * h as usize * 4];
-                self.renderer.render(
-                    &scene,
-                    ShmTarget {
-                        bytes: &mut overlay,
-                        width: w,
-                        height: h,
-                        scale: 1.,
-                        format: PixelFormat::Rgba,
-                    },
-                    Damage::full(w, h),
-                )?;
-                Ok(overlay)
+                crate::view::rasterize(&mut *self.renderer, &scene, w, h)
             },
         ))
         .unwrap_or_else(|_| Err("view rendering failed".into()))?;
@@ -761,27 +736,12 @@ impl App {
             w as i32 * 4,
             wayland_client::protocol::wl_shm::Format::Xrgb8888,
         )?;
-        let background = self.palette.get("background")?;
-        for p in canvas.as_chunks_mut::<4>().0 {
-            p.copy_from_slice(&background);
-        }
-        if let Some(b) = &self.backdrop {
-            b.paint(canvas, 0., 1.);
-        }
-        for (out, front) in canvas
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(overlay.as_chunks::<4>().0)
-        {
-            let alpha = u16::from(front[3]);
-            for c in 0..3 {
-                out[c] =
-                    (u16::from(front[c]) + u16::from(out[c]) * (255 - alpha) / 255).min(255) as u8;
-            }
-            out.swap(0, 2);
-            out[3] = 255;
-        }
+        crate::view::compose(
+            canvas,
+            self.palette.get("background")?,
+            self.backdrop.as_ref().map(|b| (b, 0., 1.)),
+            Some(&overlay[..]),
+        );
         let surface = self.window.wl_surface();
         surface.frame(
             qh,
@@ -1032,8 +992,8 @@ fn system_ui() -> io::Result<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Event, Outcome, VISIBLE_MAX, cancel_retry, connection_lost, expired_password_message,
-        submit_answer, take_retry, text_blocked, visible_answer, wipe_answer,
+        Event, Outcome, VISIBLE_MAX, connection_lost, expired_password_message, submit_answer,
+        take_retry, text_blocked, visible_answer, wipe_answer,
     };
     use crate::{
         greet_ipc::tests::{greetd_0_10_3, pair, recv, send},
@@ -1054,14 +1014,6 @@ mod tests {
             None
         );
         assert_eq!(take_retry(&mut user, after, after), Some("alice".into()));
-        assert_eq!(take_retry(&mut user, after, after), None);
-    }
-
-    #[test]
-    fn escape_cancels_scheduled_retry() {
-        let after = Instant::now();
-        let mut user = Some("alice".to_owned());
-        cancel_retry(&mut user);
         assert_eq!(take_retry(&mut user, after, after), None);
     }
 

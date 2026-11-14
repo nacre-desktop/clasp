@@ -1,7 +1,8 @@
 //! Minimal Bead/Luau lock view. Authentication bytes never enter this module.
 
+use crate::appearance::Backdrop;
 use bead_core::Value;
-use bead_render::{Palette, Rect, Scene};
+use bead_render::{Damage, Palette, PixelFormat, Rect, Renderer, Scene, ShmTarget};
 use bead_ui::Session;
 use std::{
     collections::BTreeMap,
@@ -172,6 +173,63 @@ pub fn blank(width: u32, height: u32) -> Scene {
     }
 }
 
+/// CPU-renders `scene` into premultiplied RGBA pixels.
+pub fn rasterize(
+    renderer: &mut dyn Renderer,
+    scene: &Scene,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    renderer.prepare(scene, 1.)?;
+    let mut pixels = vec![0; width as usize * height as usize * 4];
+    renderer.render(
+        scene,
+        ShmTarget {
+            bytes: &mut pixels,
+            width,
+            height,
+            scale: 1.,
+            format: PixelFormat::Rgba,
+        },
+        Damage::full(width, height),
+    )?;
+    Ok(pixels)
+}
+
+/// Fills an Xrgb8888 `canvas`: background, then the backdrop at (sharpness, reveal),
+/// then the rasterized `overlay` on top.
+pub fn compose(
+    canvas: &mut [u8],
+    background: [u8; 4],
+    backdrop: Option<(&Backdrop, f32, f32)>,
+    overlay: Option<&[u8]>,
+) {
+    for pixel in canvas.as_chunks_mut::<4>().0 {
+        pixel.copy_from_slice(&background);
+    }
+    if let Some((backdrop, sharp, reveal)) = backdrop {
+        backdrop.paint(canvas, sharp, reveal);
+    }
+    if let Some(overlay) = overlay {
+        for (out, front) in canvas
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(overlay.as_chunks::<4>().0)
+        {
+            let alpha = u16::from(front[3]);
+            for c in 0..3 {
+                out[c] =
+                    (u16::from(front[c]) + u16::from(out[c]) * (255 - alpha) / 255).min(255) as u8;
+            }
+        }
+    }
+    for pixel in canvas.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+}
+
 /// Whether Fontconfig can resolve at least one parseable system font face.
 pub fn has_usable_fonts() -> bool {
     let mut fonts = fontdb::Database::new();
@@ -181,9 +239,8 @@ pub fn has_usable_fonts() -> bool {
 
 /// Headless CPU coverage for the non-editable greeter presentation boundary.
 pub fn check_greeter() -> Result<(), Box<dyn Error>> {
-    use bead_render::{Damage, PixelFormat, RendererKind, ShmTarget};
     let mut view = View::greeter(crate::ui_root(), crate::appearance::greeter().0)?;
-    let mut renderer = bead_render::renderer(RendererKind::Cpu)?;
+    let mut renderer = bead_render::renderer(bead_render::RendererKind::Cpu)?;
     let mut secret = crate::secret::SecretBuffer::new(64)?;
     for ch in "protected-secret-sentinel".chars() {
         secret.push_codepoint(ch as u32);
@@ -294,19 +351,7 @@ pub fn check_greeter() -> Result<(), Box<dyn Error>> {
         {
             return Err("greeter created a store-backed text input".into());
         }
-        renderer.prepare(&scene, 1.)?;
-        let mut pixels = vec![0; 1280 * 960 * 4];
-        renderer.render(
-            &scene,
-            ShmTarget {
-                bytes: &mut pixels,
-                width: 1280,
-                height: 960,
-                scale: 1.,
-                format: PixelFormat::Rgba,
-            },
-            Damage::full(1280, 960),
-        )?;
+        rasterize(&mut *renderer, &scene, 1280, 960)?;
     }
     println!(
         "CLASP_GREETER_CHECK_OK states=username,secret_prompt,error,session_picker backend=cpu inputs=absent"
@@ -428,24 +473,19 @@ mod tests {
     }
 
     #[test]
-    fn layout_chip_is_hidden_for_single_layout_in_lock_and_greeter() {
-        render_layout_case(false, 1., None);
-        render_layout_case(true, 1., None);
+    fn layout_chip_shows_name_only_for_multiple_layouts_in_lock_and_greeter() {
+        for greeter in [false, true] {
+            render_layout_case(greeter, 1., None);
+            render_layout_case(greeter, 2., Some("Norwegian"));
+        }
     }
 
     #[test]
-    fn layout_chip_shows_name_for_multiple_layouts_in_lock_and_greeter() {
-        render_layout_case(false, 2., Some("Norwegian"));
-        render_layout_case(true, 2., Some("Norwegian"));
-    }
-
-    #[test]
-    fn supplied_runtime_palette_reaches_lock_clock_text() {
+    fn runtime_palette_reaches_lock_clock_and_overlay_stays_transparent_outside_ui() {
         let mut palette = crate::appearance::palette(None);
         let expected = [0x66, 0x93, 0xb0, 0xff];
         std::sync::Arc::make_mut(&mut palette.0).insert("primary".into(), expected);
         let mut view = View::new(crate::ui_root(), palette).unwrap();
-
         let mut model = default_model();
         model.remove("mode");
         let scene = view.render(1280, 960, model).unwrap();
@@ -457,18 +497,6 @@ mod tests {
                 _ => None,
             });
         assert_eq!(clock_color, Some(expected));
-    }
-
-    #[test]
-    fn runtime_palette_lock_overlay_stays_transparent_outside_ui() {
-        use bead_render::{Damage, PixelFormat, RendererKind, ShmTarget};
-
-        let mut palette = crate::appearance::palette(None);
-        std::sync::Arc::make_mut(&mut palette.0).insert("primary".into(), [0x66, 0x93, 0xb0, 0xff]);
-        let mut view = View::new(crate::ui_root(), palette).unwrap();
-        let mut model = default_model();
-        model.remove("mode");
-        let scene = view.render(1280, 960, model).unwrap();
         assert_eq!(scene.opacity, 1.);
         assert!(!scene.primitives.iter().any(|primitive| matches!(
             primitive,
@@ -476,22 +504,8 @@ mod tests {
                 if rect.x <= 0. && rect.y <= 0. && rect.w >= 1280. && rect.h >= 960. && fill[3] == 255
         )), "lock overlay must not add an opaque full-viewport background");
 
-        let mut renderer = bead_render::renderer(RendererKind::Cpu).unwrap();
-        renderer.prepare(&scene, 1.).unwrap();
-        let mut pixels = vec![0; 1280 * 960 * 4];
-        renderer
-            .render(
-                &scene,
-                ShmTarget {
-                    bytes: &mut pixels,
-                    width: 1280,
-                    height: 960,
-                    scale: 1.,
-                    format: PixelFormat::Rgba,
-                },
-                Damage::full(1280, 960),
-            )
-            .unwrap();
+        let mut renderer = bead_render::renderer(bead_render::RendererKind::Cpu).unwrap();
+        let pixels = rasterize(&mut *renderer, &scene, 1280, 960).unwrap();
         for (x, y) in [(0, 0), (1279, 0), (0, 959), (1279, 959)] {
             assert_eq!(
                 pixels[(y * 1280 + x) * 4 + 3],
