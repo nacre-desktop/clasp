@@ -4,6 +4,7 @@
 
 This is the D1 baseline. Implementation progress and remaining M0 gates are in
 [M0.md](M0.md); resolved owner choices are in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
+Status as of 2026-11-15 is in sections 8 and 9; notes marked *Implemented* record where code differs.
 
 ## Recommendation and scope
 
@@ -67,7 +68,8 @@ session compositor. Lock mode runs directly inside that user's compositor.
 ### greetd IPC and session startup
 
 Use the maintained `greetd_ipc` Rust protocol types if their pinned version and
-license pass review. The socket comes from `GREETD_SOCK`; framing is a native
+license pass review. *Implemented:* a small local IPC module instead, avoiding the
+crate's secret `String` serialization ([M1](M1.md)). The socket comes from `GREETD_SOCK`; framing is a native
 endian 32-bit byte length followed by UTF-8 JSON. Sequence:
 
 1. `create_session` with the selected/typed username.
@@ -80,6 +82,9 @@ endian 32-bit byte length followed by UTF-8 JSON. Sequence:
 4. Account/session changes cancel the old transaction before creating another.
    A disconnected socket or malformed response never means authentication
    success. See [greetd-ipc(7)](https://man.archlinux.org/man/greetd-ipc.7.en).
+   *Implemented:* after `auth_error` the greeter sends `cancel_session`, because greetd 0.10.3
+   keeps the failed session configuring (C0024 5e2945e); a poisoned connection shows a fixed
+   failure and exits non-zero so greetd starts a fresh greeter (C0025 b81c673; VM proof C0026, [M1](M1.md)).
 
 **The command array is not a shell-free execution guarantee.** The reviewed
 [greetd worker](https://github.com/kennylevinsen/greetd/blob/master/greetd/src/session/worker.rs)
@@ -193,6 +198,8 @@ TTY or another session. Keep one idle manager per session:
   readiness so swayidle can continue; it does not wait for password unlock.
   Test duplicate signals and inhibitor release ordering. Remove the niri `loginctl` shim
   when adopting this path. See [swayidle's wait contract](https://github.com/swaywm/swayidle/blob/master/swayidle.1.scd).
+  *Implemented:* nacre-niri r3082 offers lock-notify, so hypridle Profile A also passes there and
+  is Nacre's planned profile; Profile B stays the stock niri answer ([M2](M2.md#nacre-m3-adoption)).
 - Clasp/Nacre-controlled suspend: wait for confirmed locking before asking
   logind to sleep; fail the suspend request visibly if confirmation fails.
 - External suspend, hibernate and logind lid-close sleep: the active idle
@@ -222,6 +229,8 @@ lines 5172–5178). This is not a verified post-`locked` escape, but it prevents
 claiming every lock request fails closed. M0/M2 must cover it; a compositor fix,
 if needed, belongs in nacre-niri, not a Clasp UI workaround. See the
 [reviewed source](https://github.com/nacre-desktop/nacre-niri/blob/1028c5b919abac907c06b63c6610584e42bded0f/src/niri.rs).
+*Implemented:* M0 reproduced it and Clasp failed closed ([M0](M0.md#acceptance-evidence));
+nacre-niri fixed it in NN0029 (20907e11, packaged from r3081).
 
 For stock niri, independently verify the pinned release's dead-client takeover
 and output behavior. Hyprland has an explicit
@@ -265,6 +274,9 @@ stack. This is a review/test starting point, not a shipped PAM file: verify the
 pinned Arch includes, faillock behavior, account rules and unprivileged helper
 access before adopting it. Never fall back to `su`, `login`, or another service
 when `clasp-lock` is missing; leave the session locked and report the error.
+*Implemented:* the package ships `auth`/`account required pam_unix.so` instead: with
+`include system-auth`, three typos lock the account for 10 minutes (C0020,
+[setup](setup.md#pam-policy), [proof](SECURITY-REVIEW.md#end-to-end-pam-check-c0020)).
 
 Handle all four [PAM conversation styles](https://github.com/linux-pam/linux-pam/blob/master/doc/man/pam_conv.3.xml),
 including batches and repeated prompts. Each prompt has an attempt/generation
@@ -279,7 +291,9 @@ Clasp, its PAM child and Cage have no setuid bit or capabilities. Root code stil
 exists in greetd, logind, polkit and distribution authentication helpers:
 [`pam_unix` may invoke privileged `unix_chkpwd`](https://man.archlinux.org/man/unix_chkpwd.8.en).
 Thus “nothing privileged except greetd” would be inaccurate. No new privileged
-Clasp helper or shadow-file reader is proposed.
+Clasp helper or shadow-file reader is proposed. *Implemented exception:* the appearance-export
+writer runs as root in a sandboxed unit shipped disabled (C0021); since C0027 (1edc026) root never
+decodes the staged image ([writer](appearance-export.md#writer), [finding 9](SECURITY-REVIEW.md#appearance-writer-c0021)).
 
 ### Secrets, abuse and trust
 
@@ -303,7 +317,7 @@ Clasp helper or shadow-file reader is proposed.
   also creates a denial-of-service risk: test recovery without weakening the
   administrator's global policy. The lock therefore starts its PAM transaction
   only on a non-empty submit, so an idle screen never times out a conversation
-  that faillock would count (docs/SECURITY-REVIEW.md finding 1).
+  that faillock would count ([finding 1](SECURITY-REVIEW.md#findings), f89c1df).
 - Log only event categories, error codes and timings. No input, key events,
   message payloads, raw PAM prompts/responses, usernames from typed input or
   credential-bearing debug dumps. Authentication modules may log independently;
@@ -331,16 +345,17 @@ TTY access still requires credentials and does not unlock the graphical seat.
 Record the actual greetd VT, display-manager symlink and bootloader recovery
 path before any later trial.
 
-If Clasp or Cage fails at boot, greetd may respawn its default session. Service
-restart limits alone do not bound a crashing greeter child loop. Recovery must
+If Clasp or Cage fails at boot, greetd may respawn its default session. *Observed (C0026):*
+greetd 0.10.3 exits when its greeter exits without a session, so greetd.service's stock
+limit (5 starts in 30 s) stops the loop ([M3](M3.md#what-the-owner-approves)). Recovery must
 work from another getty regardless. Diagnose `journalctl -b -u greetd`, switch to
 the packaged text greeter if desired, or restore SDDM using section 7. Do not
 automatically fall back to a shell or an unauthenticated user session. If no
 usable VT appears, boot once with `systemd.unit=multi-user.target` from the
 bootloader, authenticate there, and restore the display manager.
 
-For an established lock whose client died: restart the packaged lock service
-from an authenticated TTY using the recorded graphical-session environment,
+For an established lock whose client died: rerun `clasp lock --wait-ready` (no lock
+service is packaged) from an authenticated TTY using the recorded graphical-session environment,
 only on a compositor whose takeover was tested. Never guess a Wayland socket or
 attach to another user's session. Otherwise use `loginctl list-sessions`,
 identify the affected graphical session, and terminate that exact session or
@@ -396,7 +411,8 @@ color alone. Verify non-US layouts, compose/dead keys and touch targets. Keep
 secure input independent of untrusted IME/clipboard channels; document any
 unsupported input method. Screen-reader/AT-SPI integration is later work with
 strict secret suppression; it is a gate before broad/default ISO adoption.
-Retain an accessible login alternative until then.
+Retain an accessible login alternative until then. *Implemented* in C0023 for both
+modes, VM-proven with Orca ([ACCESSIBILITY](ACCESSIBILITY.md#5-implemented-c0023-2026-11-13)).
 
 ## 6. Code layout and reuse
 
@@ -453,6 +469,8 @@ deployment additionally needs greetd, Cage and D-Bus. Keep Nacre/nacre-niri and
 UWSM optional to the standalone app. No package hook enables a display manager,
 edits a user's home or changes PAM globally. Package-managed PAM service files
 must preserve administrator edits. No package is published in D1.
+*Implemented:* a local, unpublished PKGBUILD (C0017, [M3](M3.md#local-package)); no sysusers or
+lock service (greetd's package provides `greeter`), plus the disabled appearance-export units.
 
 VM-tested `/etc/greetd/config.toml` profile; this is not enabled by the package:
 
@@ -544,7 +562,8 @@ separate decisions.
 
 D1 is document/source review only. No Clasp CI workflow or executable exists in
 this initially empty repository; Nacre/Bead CI is not evidence for an unbuilt
-Clasp. Later code units must replicate Clasp's full future CI in task-named
+Clasp. *Implemented:* hosted CI (`.github/workflows/check.yml`) runs `tools/check.sh` and
+`tools/check-pam.sh` on every push. Later code units must replicate Clasp's full future CI in task-named
 containers on dev-1 and run upstream suites for any framework changes. No builds,
 tests or nested compositors run on the laptop.
 
@@ -568,26 +587,33 @@ retired, use the pinned source in isolation; do not reinstall it on the host.
 - Kill only recorded task-owned locker/PAM-worker PIDs before/after readiness,
   during submit and after success; SIGKILL, panic, broken socket and process
   restart. Assert no unauthenticated unlock, including stale success replies.
+  - Status (2026-11-15): DONE for the lock client — owned SIGKILL stays locked and takeover needs fresh PAM on nacre-niri and niri ([M0](M0.md#acceptance-evidence), [C0011](M2.md#nacre-niri-r3081), C0029 check 7 after resume); owner EOF/reset retry (C0005, section 2); per-attempt kill and stale results reviewed ([C0015](SECURITY-REVIEW.md#findings)); left: a recorded PAM-worker kill mid-submit and a UI panic.
 - Submit floods, repeat keys, long UTF-8, compose/dead keys, empty secrets,
   multi-message/repeated prompts, cancellation, account changes, worker stalls,
   lockouts and expired accounts. No secret in journal, crash output or UI dumps.
+  - Status (2026-11-15): DONE in containers/VMs — dead keys and layouts (M0, [C0012](M1.md#c0012-keyboard-layout-vm-proof-dev-1)), batched/repeated prompts and identity change (`tools/check-pam.sh`), empty submits start no PAM (f89c1df, [C0020](SECURITY-REVIEW.md#end-to-end-pam-check-c0020)), faillock and expired accounts at login (C0003, C0010), stuck key ([C0029](M2.md#lock-robustness-matrix-c0029) check 4), no canary on the a11y bus (C0023), [fuzzing](SECURITY-REVIEW.md#fuzzing) (C0015); left: an expired account at the lock is untested.
 - Duplicate lock clients; refuse/`finished`, missing protocol, malformed frame
   lengths/JSON, invalid configure serials/dimensions and worker disconnection.
   Fuzz parsers/state machines without host PAM or real passwords.
+  - Status (2026-11-15): DONE — one owner per display (C0005), a second client refused (C0011 row 4, NN0030), refusal gives no readiness or unlock (M0), greetd/PAM frames [fuzzed](SECURITY-REVIEW.md#fuzzing), malformed or disconnected greetd fails closed ([M1](M1.md) fake-greetd tests); left: no recorded run without `ext-session-lock` or with invalid configure serials.
 - No outputs, output removed while typing, new output during lock, mixed scale,
   rotation, docking, DPMS cycling and GPU/render failure. Every visible output
   remains opaque; desktop input, shortcuts, screencopy and remote-control paths
   remain blocked by the supported compositor policy.
+  - Status (2026-11-15): PARTIAL — two outputs at mixed scale and hotplug headless (M0); output off/on/resize while typing, DPMS, input isolation and screencopy in a VM ([C0029](M2.md#lock-robustness-matrix-c0029) checks 2–6); render failure: NN0029; finding: niri runs Quit while locked (check 5; nacre-niri backport of upstream bc4b9735 in NN0044, re-test pending); left: rotation and no outputs (untested); physical seat only: GPU scanout, real hotplug, docking and mixed-DPI panels.
 - Manual lock, idle lock, lid close, external logind suspend, hibernate and
   suspend-then-hibernate, fast repeated suspend/resume and lock-client death
   during sleep. Record first visible resume frames on the authorized physical
   test seat. Test acquisition failure and delay-inhibitor expiry explicitly.
+  - Status (2026-11-15): PARTIAL — manual, idle and S3 ordering per profile ([M2](M2.md#recommended-profiles), C0008–C0018), 7 locked S3 cycles and client death after resume (C0029 check 7), expiry diagnosed ([C0014](M2.md#c0014--diagnosis-and-r3082-verification)); left: the expiry policy (owner, [M3](M3.md#inhibitdelaymaxsec)), and, physical seat only (a separate grant, table above), lid close, hibernate, suspend-then-hibernate and first resume frames.
 - Missing/corrupt wallpaper/fonts/palette, unavailable Nacre daemon, read-only
   state, allocation failure under bounded fault injection and renderer loss.
   Never create host memory pressure to induce failure.
+  - Status (2026-11-15): PARTIAL — missing fonts still lock (M0) and make the greeter exit with a fixed diagnostic, not a panic (C0013 fa6b5a3), missing or truncated wallpaper (C0029 check 9), low-contrast palette rejected (M0), memlock refusal fails visibly (finding 6); left: renderer loss, read-only state and bounded allocation fault injection.
 - TTY escape/re-entry while locked, dead-client takeover with fresh PAM, absent
   takeover support, compositor death, greetd failure and SDDM rollback. Recovery
   must not create an unlocked replacement session or retain a greeter credential.
+  - Status (2026-11-15): DONE in VMs — VT switch while locked and compositor death to the greeter ([C0029](M2.md#lock-robustness-matrix-c0029) checks 1, 8), Hyprland takeover with and without restore ([M2](M2.md#guest-versions-and-results)), greeter kill and broken greetd connection (C0003, C0026), SDDM↔greetd rollback ([C0003](M1.md#c0003-vm-evidence-dev-1-2026-11-12), [M3](M3.md#vm-rehearsal-dev-1-arch-guest-4-vcpu--6-gib-virgl)); left: the drills on the real machine (M3).
 
 ## 9. Milestones and acceptance checks
 
@@ -602,6 +628,14 @@ retired, use the pinned source in isolation; do not reinstall it on the host.
 This order proves the shared input and lock boundary before touching login,
 then proves greetd without risking a real machine. M2 is the security gate for
 automatic locking/suspend, not an invitation to enable them after M0.
+
+Status (2026-11-15):
+
+- **M0 PARTIAL:** implementation, PAM, protocol and parity checks pass ([M0](M0.md#acceptance-evidence), C0004, C0005), CI on every push; the desktop visual pass is blocked ([C0006](M0.md#desktop-pass-c0006)).
+- **M1 DONE in a VM** ([M1](M1.md), C0003–C0026; rollback drill C0003 item 8); left: Cage output hotplug and the stock niri `DEBUGINFOD_URLS` question ([gates](M1.md#remaining-gates-after-c0003--c0010)).
+- **M2 PARTIAL:** matrix, profiles and Hyprland restore ([M2](M2.md)), security reviews ([C0015](SECURITY-REVIEW.md#findings), [C0030](SECURITY-REVIEW.md#second-review-c0030)), checklist above; left: expiry policy, physical resume, niri Quit while locked, desktop parity.
+- **M3 OPEN:** local package, VM rehearsal and [v0.1 readiness](M3.md#v01-readiness-c0032) only (C0017, C0032; upgrade while locked cannot authenticate, check 2a); the real-machine trial needs the [owner's authorization](M3.md#what-the-owner-approves).
+- **M4 OPEN:** not started; needs a separate owner authorization.
 
 ## Upstream research notes
 
@@ -627,5 +661,5 @@ an independent reader review checked the resulting proposal. That review led to
 an explicit short-lived readiness caller; source review also caught greetd's
 shell-joining command behavior, now covered by a launch requirement. No runtime lock,
 authentication, package, CI, suspend or visual-parity result is claimed by D1.
-All implementation acceptance checks remain future work. CLASP-D1 is the supplied
+Implementation acceptance checks were future work at D1; section 9 tracks them. CLASP-D1 is the supplied
 task identifier; no Nacre/Bead implementation spec number is assigned here.

@@ -49,16 +49,21 @@ These need evidence rather than a preference vote:
   and unsuitable for secrets. Clasp uses non-input drawing components and a
   separate protected native input path; [M0](M0.md) records evidence and the
   unavoidable PAM ABI-copy limit. No framework patch is required by this path.
+  - Status (2026-11-15): DONE — [M0 audit](M0.md#secret-input-audit); the greeter reuses it ([M1 audit](M1.md#secret-handling-audit), visible answers wiped since C0022 5cc4b07) and screen-reader nodes carry counts only ([C0023](ACCESSIBILITY.md#5-implemented-c0023-2026-11-13)); left: the ABI-copy limit above.
 - Nacre-niri's lock acquisition can abort on render failure before `locked`.
   Prove secure failure and suspend ordering; report any required compositor fix
   as a separate unit. Established-lock client death is a different case.
+  - Status (2026-11-15): DONE — Clasp fails closed on refused acquisition ([M0](M0.md#acceptance-evidence), `clasp_m0_render_failure_acquisition`); the compositor fix is nacre-niri NN0029 (20907e11, in r3081), and suspend ordering passed on r3081/r3082 ([C0011](M2.md#nacre-niri-r3081), [C0014](M2.md#c0014--diagnosis-and-r3082-verification)); left: Clasp has not repeated the fault injection on a fixed package.
 - Pin and test the Arch greetd/PAM baseline, expired-account/password handling,
   faillock policy, and keyring setup. Do not silently copy SDDM's PAM service.
+  - Status (2026-11-15): DONE in VMs — greetd 0.10.3-2 with greetd's own PAM service ([C0003](M1.md#c0003-vm-evidence-dev-1-2026-11-12)); KWallet/GNOME Keyring and the expired-password hint ([C0010](M1.md#c0010-keyring-and-expired-password-follow-up-dev-1-2026-11-12)); faillock end to end and the pam_unix lock policy ([C0020](SECURITY-REVIEW.md#end-to-end-pam-check-c0020), [setup](setup.md#pam-policy)); left: password change is TTY-only (greetd 0.10.3), and a faillock lockout shows only a generic failure.
 - Confirm that Cage exits and releases the seat after Clasp's successful
   `start_session`, and that UWSM/logout returns cleanly to greetd.
+  - Status (2026-11-15): DONE in VMs — Nacre UWSM, niri and Hyprland logins, logout to a fresh greeter ([C0003](M1.md#c0003-vm-evidence-dev-1-2026-11-12) items 5–6); greeter exited and nacre-niri ran as Service=greetd on seat0 ([M3 rehearsal](M3.md#vm-rehearsal-dev-1-arch-guest-4-vcpu--6-gib-virgl), C0017); compositor death returns to the greeter ([C0029](M2.md#lock-robustness-matrix-c0029) check 8); left: the authorized real-machine trial (M3).
 - Confirm lid-close, external suspend and inhibitor-timeout behavior on each
   supported compositor. Nested/headless tests alone cannot establish physical
   scanout or suspend safety.
+  - Status (2026-11-15): PARTIAL — VM suspend ordering passed for niri Profile B (C0008/C0009), nacre-niri r3082 Profiles A and B ([C0014](M2.md#c0014--diagnosis-and-r3082-verification)) and Hyprland Profile A ([C0018](M2.md#c0018--hyprland-profile-a-suspend-ordering-2026-11-13)); hypridle on stock niri is rejected; inhibitor expiry is diagnosed (C0014) and `InhibitDelayMaxSec=10` awaits the owner ([M3](M3.md#inhibitdelaymaxsec)); left, physical seat only: lid close, hibernate, suspend-then-hibernate and the first frame after a real resume ([C0029](M2.md#lock-robustness-matrix-c0029)).
 
 Approval of this design authorizes no deployment. M3's real-machine switch and
 M4's ISO/default integration each need a later, concrete owner authorization.
