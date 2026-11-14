@@ -58,3 +58,10 @@ path = "fuzz_targets/secret_escape.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "export_frame"
+path = "fuzz_targets/export_frame.rs"
+test = false
+doc = false
+bench = false

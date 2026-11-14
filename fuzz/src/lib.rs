@@ -5,6 +5,8 @@
 
 #[path = "../../crates/clasp/src/appearance.rs"]
 pub mod appearance;
+#[path = "../../crates/clasp/src/export.rs"]
+pub mod export;
 #[path = "../../crates/clasp/src/greet_ipc.rs"]
 pub mod greet_ipc;
 #[path = "../../crates/clasp/src/pam.rs"]

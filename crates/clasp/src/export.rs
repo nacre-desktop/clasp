@@ -82,7 +82,7 @@ fn decode_step(inbox: i32, frame: &mut impl Write) -> Result<()> {
 }
 
 /// The only parser root runs on the child's output: fixed header, exact byte counts, EOF.
-fn read_frame(frame: &mut impl Read) -> Result<(DynamicImage, Vec<u8>)> {
+pub fn read_frame(frame: &mut impl Read) -> Result<(DynamicImage, Vec<u8>)> {
     let mut header = [0; 24];
     frame.read_exact(&mut header)?;
     let field = |i: usize| u32::from_le_bytes(header[8 + 4 * i..12 + 4 * i].try_into().unwrap());
