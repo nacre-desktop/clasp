@@ -54,20 +54,22 @@ only inside the container). Targets: `greetd_response` (frame + JSON),
 name, Exec parse, shell-quote round trip), `palette_json` (export palette
 validation and Bead's palette parser as used by `--palette`), `secret_escape`
 (greetd secret escaping length and JSON round trip, `SecretBuffer` editing
-invariants). Run: `cd fuzz && cargo +nightly fuzz run <target> -- -max_total_time=690 -fork=3`.
+invariants), `export_frame` (root's CLASPRAW reader `export::read_frame` and palette re-check,
+raw bytes and exact frames built from fuzzed sizes). Run: `cd fuzz && cargo +nightly fuzz run <target> -- -max_total_time=690 -fork=3`.
 
-Corpus kept out of git. One fresh dev-1 container (6 CPUs, ASan, nightly
-1.102.0 2026-11-12, cargo-fuzz 0.13.2), targets run one after another for ~697 s
-each with `-fork=3`: 58 min wall, ~2.9 CPU-hours, **0 crashes, 0 OOMs,
-0 timeouts**.
+Corpus kept out of git. C0031 (sources of 8b43375): one fresh dev-1 container (6 CPUs, ASan,
+nightly 1.102.0 2026-11-13, cargo-fuzz 0.13.2), targets in turn with `-fork=3`, ~610 s each and `export_frame`
+2425 s under `-malloc_limit_mb=245` (the header's 244 MiB pixel bound, allocated before the read,
+hence ~195 exec/s): 92 min wall, ~3.6 CPU-hours, **0 crashes, 0 OOMs, 0 timeouts** (C0015: also 0).
 
 | Target | Executions | libFuzzer cov | Corpus |
 |---|---|---|---|
-| `greetd_response` | 126 M | 1326 | 1813 |
-| `pam_frame` | 514 M | 81 | 20 |
-| `desktop_entry` | 79 M | 851 | 1018 |
-| `palette_json` | 80 M | 1763 | 2151 |
-| `secret_escape` | 51 M | 201 | 212 |
+| `export_frame` | 1.8 M | 1436 | 680 |
+| `greetd_response` | 51 M | 1251 | 1614 |
+| `pam_frame` | 460 M | 81 | 19 |
+| `desktop_entry` | 38 M | 853 | 1084 |
+| `palette_json` | 58 M | 1715 | 2040 |
+| `secret_escape` | 44 M | 201 | 219 |
 
 The shell-quote property is also checked against a real `/bin/sh -c` with 4000
 generated arguments in `sessions::tests::generated_arguments_survive_posix_shell`.
