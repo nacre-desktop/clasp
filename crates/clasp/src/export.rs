@@ -38,6 +38,10 @@ const INBOX_FD: i32 = 3;
 const FRAME_FD: i32 = 4;
 
 pub fn run(uid: u32) -> Result<String> {
+    // setuid(0) is a no-op: the decode child would parse the staged bytes as root.
+    if uid == 0 {
+        return Err("uid 0 refused".into());
+    }
     export(&system_dir()?, uid, 0)
 }
 
@@ -255,8 +259,11 @@ fn swap_current(appearance: &File, name: &str) -> Result<()> {
 
 /// Keeps `current` and the two newest older generations, so a greeter that resolved the
 /// previous link a moment ago can still open it. Failures only leave extra generations.
+/// A generation is renamed out of the digest namespace before it is deleted, so an interrupted
+/// delete leaves a `.pruning` the next run clears, never a partial `<digest>` to reuse.
 fn prune(generations: &File, current: &str) {
     let dir = fd_path(generations);
+    let _ = std::fs::remove_dir_all(dir.join(".pruning"));
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
     };
@@ -277,7 +284,11 @@ fn prune(generations: &File, current: &str) {
         .collect();
     old.sort_unstable_by(|a, b| b.cmp(a));
     for (_, name) in old.into_iter().skip(2) {
-        let _ = std::fs::remove_dir_all(dir.join(name));
+        if std::fs::rename(dir.join(name), dir.join(".pruning")).is_ok()
+            && generations.sync_all().is_ok()
+        {
+            let _ = std::fs::remove_dir_all(dir.join(".pruning"));
+        }
     }
 }
 
@@ -723,6 +734,29 @@ mod tests {
         assert!(root.accepted());
         assert!(!root.0.join("appearance/generations/.staging").exists());
         assert!(!root.0.join("appearance/.current").exists());
+    }
+
+    #[test]
+    fn uid_0_is_refused_before_anything_else() {
+        assert_eq!(run(0).unwrap_err().to_string(), "uid 0 refused");
+    }
+
+    #[test]
+    fn an_interrupted_prune_never_leaves_a_partial_generation() {
+        let root = Root::new();
+        root.stage(&png(70), &palette());
+        let name = root.export().unwrap();
+        let generations = root.0.join("appearance/generations");
+        // Killed inside prune's delete: the generation was renamed first, then half removed.
+        std::fs::rename(generations.join(&name), generations.join(".pruning")).unwrap();
+        std::fs::remove_file(generations.join(".pruning/wallpaper.png")).unwrap();
+        // The same pair is rebuilt complete instead of reused; the leftover is not a
+        // generation and is removed.
+        root.stage(&png(70), &palette());
+        assert_eq!(root.export().unwrap(), name);
+        assert!(root.accepted());
+        assert!(!generations.join(".pruning").exists());
+        assert_eq!(root.generations(), 1);
     }
 
     #[test]

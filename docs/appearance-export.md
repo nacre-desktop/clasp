@@ -106,7 +106,8 @@ the last export wins for every greeter), the writer fills and fsyncs
 `generations/.staging`, renames it to the digest, then renames a new `.current` link over
 `current`. It reuses an existing generation and keeps `current` plus the two newest older
 ones. A failure before that rename leaves `current` untouched; the next run clears a
-leftover `.staging`. The journal gets `exported <digest>` or `rejected: <reason>` (fixed
+leftover `.staging`, or `.pruning` (a generation leaves the digest names before its delete).
+UID 0 is refused. The journal gets `exported <digest>` or `rejected: <reason>` (fixed
 text, never staged bytes). The service has `ProtectSystem=strict`,
 `ReadWritePaths=/var/lib/clasp`, only `CAP_DAC_OVERRIDE` (to read the 0700 inbox) plus the
 two setuid capabilities, `NoNewPrivileges`, `PrivateNetwork`, a syscall filter, 1 GiB and 2 min. Five runs in 10 s

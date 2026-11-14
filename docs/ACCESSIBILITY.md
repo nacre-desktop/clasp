@@ -150,7 +150,7 @@ zbus 5). After each committed scene `A11y::publish` patches Bead's tree by node 
 locked"/"Login"; password pearl `PasswordInput`, label = prompt, description "N characters", Focus
 only, no value or text runs; user name and visible prompts `TextInput` with public text; `tree.focus`
 follows Clasp. `Key::Focus` serves Tab and AT Focus/Click (Click never reaches a text pearl; SetValue
-and all else is dropped). Kill switch `--no-accessibility` / `CLASP_NO_ACCESSIBILITY=1`; no session
+and all else is dropped; the greeter drops AT requests while an answer is typed, C0030 R2-1). Kill switch `--no-accessibility` / `CLASP_NO_ACCESSIBILITY=1`; no session
 bus, no zbus thread. Live `Status` nodes: state greeting (after accesskit's initial tree, which emits
 no events), count per character or Backspace ("5", "empty"), an echo-on field's typed character,
 Caps Lock, layout, session "n of m", status (assertive); Orca speaks focus moves itself. Release

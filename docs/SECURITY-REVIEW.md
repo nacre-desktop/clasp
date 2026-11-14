@@ -113,6 +113,21 @@ CapEff 0xc2) as the parent of `decode-appearance` (uid/gid 1000, CapEff 0), samp
 worked (no EPERM, `SystemCallFilter` lists `setuid`/`setgid`). Symlinks, root-owned file, FIFO, malformed and
 16000x16000 PNG, bad palette colour and the foreign inbox were all rejected with `current` unchanged. `systemd-analyze security`: 1.6 OK.
 
+## Second review (C0030)
+
+2026-11-14 · Review of everything after C0015 plus a dependency audit. No High or Medium finding.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| R2-1 | Low | An AT client on the greeter's bus sends `Focus` on `username` mid-password: the answer is wiped and the next keys land in the clear, spoken username field. | Fixed (C0034): AT `Focus`/`Click` requests are dropped while an answer is typed; Tab and Escape are unchanged. The lock has no clear field (characters reach only the secret), unchanged. |
+| R2-2 | Info | `export-appearance 0` would run the decode child as root (`setuid(0)` is a no-op). | Fixed (C0034): uid 0 is refused before anything else. |
+| R2-3 | Info | The owner can `SIGSTOP` their own decode child; root then waits for the unit's 2 min timeout. | No change: self-DoS only; the child's stderr stays for diagnostics. |
+| R2-4 | Info | A crash inside prune's delete left a partial `<digest>` that a later export of the same pair reused. | Fixed (C0034): prune renames a generation to `.pruning` before deleting it; the next run clears a leftover. |
+| R2-5 | Info | No VM proof of the export unit under its sandbox. | Answered by C0027's VM run: the 8000x8000 (64 MP, the maximum area) export ran under the unit's sandbox with root CapEff 0xc2 and the child at CapEff 0; `systemd-analyze security` 1.6. |
+| R2-6 | Info | A same-uid AT client at the lock can wipe the typed secret or send two `Click`s on a power action. | Out of scope (DESIGN section 3). |
+
+Dependency audit (cargo-audit 0.23.0): 0 vulnerabilities, 4 unmaintained warnings: `ttf-parser` 0.25.1; `zbus_names`/`zvariant`/`zvariant_derive` 5.x via `accesskit_unix` 0.24.
+
 ## Residual risks and what still needs the physical desktop
 
 - Three abandoned greeter logins within `unlock_time` lock the account (finding 3).

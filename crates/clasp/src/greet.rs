@@ -83,6 +83,22 @@ fn submit_answer(input: &mut SecretBuffer, visible: &mut String) -> io::Result<S
     visible.zeroize();
     Ok(answer)
 }
+// An AT request mid-answer would wipe it and send the next keys to the clear username field
+// (C0030 R2-1), so while an answer is typed only the user's own keys (Tab, Escape) move focus.
+fn a11y_focus(node: Option<&str>, answer: &SecretBuffer) -> Option<u32> {
+    if !answer.as_bytes().is_empty() {
+        return None;
+    }
+    match node? {
+        "password-pearl" => Some(0),
+        "layout-toggle" => Some(1),
+        "restart" => Some(2),
+        "poweroff" => Some(3),
+        "username" => Some(4),
+        "session-picker" => Some(5),
+        _ => None,
+    }
+}
 enum Outcome {
     Auth(Event),
     Started(bool),
@@ -269,14 +285,9 @@ impl App {
             return;
         };
         for (target, click) in actions {
-            let index = match a11y::target(self.view.nodes(), target) {
-                Some("password-pearl") => 0,
-                Some("layout-toggle") => 1,
-                Some("restart") => 2,
-                Some("poweroff") => 3,
-                Some("username") => 4,
-                Some("session-picker") => 5,
-                _ => continue,
+            let Some(index) = a11y_focus(a11y::target(self.view.nodes(), target), &self.input)
+            else {
+                continue;
             };
             self.key(Key::Focus(index));
             if click && index != 0 && index != 4 && self.focus == index && !self.picker {
@@ -992,8 +1003,8 @@ fn system_ui() -> io::Result<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Event, Outcome, VISIBLE_MAX, connection_lost, expired_password_message, submit_answer,
-        take_retry, text_blocked, visible_answer, wipe_answer,
+        Event, Outcome, VISIBLE_MAX, a11y_focus, connection_lost, expired_password_message,
+        submit_answer, take_retry, text_blocked, visible_answer, wipe_answer,
     };
     use crate::{
         greet_ipc::tests::{greetd_0_10_3, pair, recv, send},
@@ -1102,6 +1113,30 @@ mod tests {
         assert!(answer.as_bytes().starts_with(b"a\xf0\x9f\x98\x80"));
         assert!(visible.is_empty() && input.as_bytes().is_empty() && zeroed(&visible));
         assert_eq!((visible.as_ptr(), visible.capacity()), home);
+    }
+
+    #[test]
+    fn at_focus_cannot_move_a_typed_answer_out_of_its_field() {
+        let mut answer = SecretBuffer::new(1024).unwrap();
+        assert_eq!(a11y_focus(Some("username"), &answer), Some(4));
+        assert_eq!(a11y_focus(Some("password-pearl"), &answer), Some(0));
+        assert_eq!(a11y_focus(Some("status"), &answer), None);
+        assert!(answer.push_utf8("hunter2"));
+        // Mid-password every request is dropped: focus stays on the pearl, the answer (and its
+        // announced count) is not wiped, and the next keys still go to the answer.
+        for node in [
+            "username",
+            "password-pearl",
+            "layout-toggle",
+            "restart",
+            "poweroff",
+            "session-picker",
+        ] {
+            assert_eq!(a11y_focus(Some(node), &answer), None, "{node}");
+        }
+        assert_eq!(answer.as_bytes(), b"hunter2");
+        answer.clear();
+        assert_eq!(a11y_focus(Some("username"), &answer), Some(4));
     }
 
     #[test]
