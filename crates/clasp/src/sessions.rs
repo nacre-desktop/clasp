@@ -58,6 +58,12 @@ fn discover_at(dir: &Path, locale: &str) -> Vec<Session> {
 }
 
 fn open_trusted_directory(path: &Path) -> io::Result<std::fs::File> {
+    let open = |path: &Path| {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+    };
     let mut current = PathBuf::from("/");
     for component in path.components() {
         let std::path::Component::Normal(name) = component else {
@@ -71,24 +77,17 @@ fn open_trusted_directory(path: &Path) -> io::Result<std::fs::File> {
                 "untrusted session directory",
             ));
         }
-        let _ = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&current)?;
+        open(&current)?;
     }
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(current)
+    open(&current)
 }
 
 fn read_entry(path: &Path, locale: &str) -> io::Result<Option<Session>> {
+    let trusted = |m: &fs::Metadata| {
+        m.file_type().is_file() && m.uid() == 0 && m.mode() & 0o022 == 0 && m.len() <= MAX_ENTRY
+    };
     let before = fs::symlink_metadata(path)?;
-    if !before.file_type().is_file()
-        || before.uid() != 0
-        || before.mode() & 0o022 != 0
-        || before.len() > MAX_ENTRY
-    {
+    if !trusted(&before) {
         return Ok(None);
     }
     let file = OpenOptions::new()
@@ -96,13 +95,7 @@ fn read_entry(path: &Path, locale: &str) -> io::Result<Option<Session>> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
         .open(path)?;
     let after = file.metadata()?;
-    if !after.file_type().is_file()
-        || after.uid() != 0
-        || after.mode() & 0o022 != 0
-        || after.ino() != before.ino()
-        || after.dev() != before.dev()
-        || after.len() > MAX_ENTRY
-    {
+    if !trusted(&after) || after.ino() != before.ino() || after.dev() != before.dev() {
         return Ok(None);
     }
     let mut bytes = Vec::with_capacity(after.len() as usize);
@@ -129,12 +122,7 @@ fn read_entry(path: &Path, locale: &str) -> io::Result<Option<Session>> {
     if bool_key(&kv, "Hidden") || bool_key(&kv, "NoDisplay") {
         return Ok(None);
     }
-    let name = localized_name(&kv, locale).unwrap_or_else(|| {
-        path.file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-    });
+    let name = localized_name(&kv, locale).unwrap_or_else(fallback);
     let desktop_names = kv
         .get("DesktopNames")
         .map(|v| parse_string_list(v))
