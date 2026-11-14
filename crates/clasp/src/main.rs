@@ -118,7 +118,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if args.is_empty() || args == ["--help"] {
         println!(
-            "clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion] [--no-accessibility]\nclasp greet [--no-accessibility]\nclasp export-appearance UID\nclasp --check\nCLASP_NO_ACCESSIBILITY=1 also disables the screen-reader tree.\nExperimental private-session build. No installation or idle integration."
+            "clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion] [--no-accessibility]\nclasp greet [--no-accessibility]\nclasp export-appearance UID\nclasp --check\nCLASP_NO_ACCESSIBILITY=1 also disables the screen-reader tree."
         );
         return Ok(());
     }
