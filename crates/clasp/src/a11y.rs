@@ -322,7 +322,11 @@ mod tests {
             secret.push_codepoint(ch as u32);
         }
         let count = secret.char_count();
-        let mut view = View::new(crate::ui_root(), crate::appearance::palette(None)).unwrap();
+        let mut view = View::new(
+            crate::view::package(&crate::ui_root(), false).unwrap(),
+            crate::appearance::palette(None),
+        )
+        .unwrap();
         let model = BTreeMap::from([
             ("bullets".into(), Value::Number(count as f64)),
             ("prompt".into(), Value::Text("Password:".into())),
@@ -361,7 +365,11 @@ mod tests {
 
     #[test]
     fn greeter_visible_prompts_are_text_inputs_and_secret_prompts_are_not() {
-        let mut view = View::greeter(crate::ui_root(), crate::appearance::palette(None)).unwrap();
+        let mut view = View::greeter(
+            crate::view::package(&crate::ui_root(), true).unwrap(),
+            crate::appearance::palette(None),
+        )
+        .unwrap();
         let mut model = BTreeMap::from([
             ("username".into(), Value::Text("alice".into())),
             ("visible_text".into(), Value::Text("123456".into())),

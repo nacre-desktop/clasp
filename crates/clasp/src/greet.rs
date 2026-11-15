@@ -210,7 +210,7 @@ pub fn run(accessibility: bool) -> Result<(), Box<dyn std::error::Error>> {
         shm,
         window,
         renderer: bead_render::renderer(RendererKind::Cpu)?,
-        view: View::greeter(ui_root, palette.clone())?,
+        view: View::greeter(crate::view::package(&ui_root, true)?, palette.clone())?,
         palette,
         wallpaper,
         backdrop: None,

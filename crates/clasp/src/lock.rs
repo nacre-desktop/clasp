@@ -69,6 +69,8 @@ struct App {
     keyboard: Option<Keyboard>,
     renderer: Box<dyn Renderer>,
     palette: bead_render::Palette,
+    // None when the UI failed to load: views then fail as before and the lock never turns healthy.
+    package: Option<std::sync::Arc<bead_ui::UiPackage>>,
     secret: SecretBuffer,
     attempt: Option<Attempt>,
     retry: Instant,
@@ -116,6 +118,7 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let wallpaper_rx = appearance::load(options.wallpaper.clone());
     let now = Instant::now();
     // Lock acquisition and unlock never wait on the accessibility thread.
+    let package = crate::view::package(&crate::ui_root(), false).ok();
     let a11y = a11y::enabled(options.accessibility).then(A11y::new);
     let mut app = App {
         compositor: CompositorState::bind(&globals, &qh)?,
@@ -130,6 +133,7 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
         keyboard: None,
         renderer: bead_render::renderer(RendererKind::Cpu)?,
         palette,
+        package,
         secret: SecretBuffer::new(1024)?,
         attempt: None,
         retry: now,
@@ -203,10 +207,10 @@ impl App {
             lock,
             size: (0, 0),
             view: std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                View::new(crate::ui_root(), self.palette.clone())
+                View::new(self.package.clone()?, self.palette.clone()).ok()
             }))
             .ok()
-            .and_then(Result::ok),
+            .flatten(),
             backdrop: None,
             pending_frame: false,
             dirty: true,

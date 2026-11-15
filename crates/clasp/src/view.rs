@@ -3,12 +3,8 @@
 use crate::appearance::Backdrop;
 use bead_core::Value;
 use bead_render::{Damage, Palette, PixelFormat, Rect, Renderer, Scene, ShmTarget};
-use bead_ui::Session;
-use std::{
-    collections::BTreeMap,
-    error::Error,
-    path::{Path, PathBuf},
-};
+use bead_ui::{Session, UiPackage};
+use std::{collections::BTreeMap, error::Error, path::Path, sync::Arc};
 
 const INPUTS: &[(&str, ModelType)] = &[
     ("hour", ModelType::Text),
@@ -50,12 +46,23 @@ pub struct View {
     greeter: bool,
 }
 
+/// Reads the lock or greeter UI once; every view is built from this snapshot, so files an
+/// upgrade replaces afterwards never reach a running process.
+pub fn package(root: &Path, greeter: bool) -> Result<Arc<UiPackage>, Box<dyn Error>> {
+    let (entry, palette) = if greeter {
+        ("greeter.luau", "../assets/palette-neutral.json")
+    } else {
+        ("main.luau", "../assets/palette.json")
+    };
+    Ok(UiPackage::load(root, Path::new(entry), Path::new(palette))?)
+}
+
 impl View {
-    pub fn new(root: PathBuf, palette: Palette) -> Result<Self, Box<dyn Error>> {
-        Self::create(root, palette, "main.luau", default_model(), false)
+    pub fn new(package: Arc<UiPackage>, palette: Palette) -> Result<Self, Box<dyn Error>> {
+        Self::create(package, palette, default_model(), false)
     }
 
-    pub fn greeter(root: PathBuf, palette: Palette) -> Result<Self, Box<dyn Error>> {
+    pub fn greeter(package: Arc<UiPackage>, palette: Palette) -> Result<Self, Box<dyn Error>> {
         let mut model = default_model();
         model.insert("greeter".into(), Value::Bool(true));
         model.insert("username".into(), Value::Text(String::new()));
@@ -64,18 +71,17 @@ impl View {
         model.insert("session_list".into(), Value::Text(String::new()));
         model.insert("picker".into(), Value::Bool(false));
         model.insert("focus".into(), Value::Number(4.));
-        Self::create(root, palette, "greeter.luau", model, true)
+        Self::create(package, palette, model, true)
     }
 
     fn create(
-        root: PathBuf,
+        package: Arc<UiPackage>,
         palette: Palette,
-        script: &str,
         model: BTreeMap<String, Value>,
         greeter: bool,
     ) -> Result<Self, Box<dyn Error>> {
         bead_ui::plugins::configure(
-            &root,
+            package.root(),
             bead_ui::plugins::Config {
                 system: Vec::new(),
                 user: None,
@@ -83,17 +89,7 @@ impl View {
             },
         );
         let size = (1200, 800);
-        let mut session = Session::new(
-            root.clone(),
-            Path::new(script).to_path_buf(),
-            root.join(if greeter {
-                "../assets/palette-neutral.json"
-            } else {
-                "../assets/palette.json"
-            }),
-            palette.clone(),
-            blank(size.0, size.1),
-        );
+        let mut session = Session::from_package(package, blank(size.0, size.1))?;
         session.restore_on_start(model);
         session.set_accessibility_label(if greeter { "Login" } else { "Screen locked" });
         session.set_viewport(size.0, size.1);
@@ -239,7 +235,10 @@ pub fn has_usable_fonts() -> bool {
 
 /// Headless CPU coverage for the non-editable greeter presentation boundary.
 pub fn check_greeter() -> Result<(), Box<dyn Error>> {
-    let mut view = View::greeter(crate::ui_root(), crate::appearance::greeter().0)?;
+    let mut view = View::greeter(
+        package(&crate::ui_root(), true)?,
+        crate::appearance::greeter().0,
+    )?;
     let mut renderer = bead_render::renderer(bead_render::RendererKind::Cpu)?;
     let mut secret = crate::secret::SecretBuffer::new(64)?;
     for ch in "protected-secret-sentinel".chars() {
@@ -442,9 +441,9 @@ mod tests {
     fn render_layout_case(greeter: bool, count: f64, expected: Option<&str>) {
         let palette = crate::appearance::palette(None);
         let mut view = if greeter {
-            View::greeter(crate::ui_root(), palette).unwrap()
+            View::greeter(package(&crate::ui_root(), true).unwrap(), palette).unwrap()
         } else {
-            View::new(crate::ui_root(), palette).unwrap()
+            View::new(package(&crate::ui_root(), false).unwrap(), palette).unwrap()
         };
         let mut model = default_model();
         model.remove("mode");
@@ -485,7 +484,7 @@ mod tests {
         let mut palette = crate::appearance::palette(None);
         let expected = [0x66, 0x93, 0xb0, 0xff];
         std::sync::Arc::make_mut(&mut palette.0).insert("primary".into(), expected);
-        let mut view = View::new(crate::ui_root(), palette).unwrap();
+        let mut view = View::new(package(&crate::ui_root(), false).unwrap(), palette).unwrap();
         let mut model = default_model();
         model.remove("mode");
         let scene = view.render(1280, 960, model).unwrap();
@@ -517,7 +516,11 @@ mod tests {
 
     #[test]
     fn plain_password_prompt_uses_placeholder_and_other_prompts_remain_visible() {
-        let mut view = View::new(crate::ui_root(), crate::appearance::palette(None)).unwrap();
+        let mut view = View::new(
+            package(&crate::ui_root(), false).unwrap(),
+            crate::appearance::palette(None),
+        )
+        .unwrap();
         let mut model = default_model();
         model.remove("mode");
         model.insert("prompt".into(), Value::Text(" Password: ".into()));
@@ -562,7 +565,11 @@ mod tests {
 
     #[test]
     fn no_editable_nodes_and_pearl_stays_fixed_on_error_and_caps() {
-        let mut view = View::new(crate::ui_root(), crate::appearance::palette(None)).unwrap();
+        let mut view = View::new(
+            package(&crate::ui_root(), false).unwrap(),
+            crate::appearance::palette(None),
+        )
+        .unwrap();
         let mut model = default_model();
         model.remove("mode");
         model.insert("scale".into(), Value::Number(1.5));
@@ -593,5 +600,31 @@ mod tests {
             (before.x, before.y, before.w, before.h),
             (after.x, after.y, after.w, after.h)
         );
+    }
+
+    #[test]
+    fn views_built_after_the_ui_dir_is_deleted_still_render() {
+        let dir = std::env::temp_dir().join(format!("clasp-ui-pkg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = crate::ui_root();
+        std::fs::create_dir_all(dir.join("ui")).unwrap();
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        for entry in std::fs::read_dir(&src).unwrap().flatten() {
+            if entry.path().is_file() {
+                std::fs::copy(entry.path(), dir.join("ui").join(entry.file_name())).unwrap();
+            }
+        }
+        std::fs::copy(
+            src.join("../assets/palette.json"),
+            dir.join("assets/palette.json"),
+        )
+        .unwrap();
+        let pkg = package(&dir.join("ui"), false).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut view = View::new(pkg, crate::appearance::palette(None)).unwrap();
+        let mut model = default_model();
+        model.remove("mode");
+        let scene = view.render(1280, 960, model).unwrap();
+        assert!(!scene.primitives.is_empty());
     }
 }

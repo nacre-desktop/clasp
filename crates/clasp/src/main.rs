@@ -226,7 +226,7 @@ fn check() -> Result<(), Box<dyn std::error::Error>> {
     use bead_core::Value;
     use bead_render::RendererKind;
     use std::collections::BTreeMap;
-    let mut view = view::View::new(ui_root(), appearance::palette(None))?;
+    let mut view = view::View::new(view::package(&ui_root(), false)?, appearance::palette(None))?;
     let mut renderer = bead_render::renderer(RendererKind::Cpu)?;
     let mut secret = secret::SecretBuffer::new(64)?;
     for codepoint in "clasp-boundary-sentinel".chars() {

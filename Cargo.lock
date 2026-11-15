@@ -260,7 +260,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 [[package]]
 name = "bead-core"
 version = "0.1.0"
-source = "git+https://github.com/nacre-desktop/bead?rev=63f5b20839fae450cf98e030fa54c6b95fe59a01#63f5b20839fae450cf98e030fa54c6b95fe59a01"
+source = "git+https://github.com/nacre-desktop/bead?rev=237a510dc528d082ce4d074bf8a56c1b0587f390#237a510dc528d082ce4d074bf8a56c1b0587f390"
 dependencies = [
  "libc",
  "serde",
@@ -271,12 +271,12 @@ dependencies = [
 [[package]]
 name = "bead-kit"
 version = "0.1.0"
-source = "git+https://github.com/nacre-desktop/bead?rev=63f5b20839fae450cf98e030fa54c6b95fe59a01#63f5b20839fae450cf98e030fa54c6b95fe59a01"
+source = "git+https://github.com/nacre-desktop/bead?rev=237a510dc528d082ce4d074bf8a56c1b0587f390#237a510dc528d082ce4d074bf8a56c1b0587f390"
 
 [[package]]
 name = "bead-render"
 version = "0.1.0"
-source = "git+https://github.com/nacre-desktop/bead?rev=63f5b20839fae450cf98e030fa54c6b95fe59a01#63f5b20839fae450cf98e030fa54c6b95fe59a01"
+source = "git+https://github.com/nacre-desktop/bead?rev=237a510dc528d082ce4d074bf8a56c1b0587f390#237a510dc528d082ce4d074bf8a56c1b0587f390"
 dependencies = [
  "bead-core",
  "cosmic-text",
@@ -291,7 +291,7 @@ dependencies = [
 [[package]]
 name = "bead-ui"
 version = "0.1.0"
-source = "git+https://github.com/nacre-desktop/bead?rev=63f5b20839fae450cf98e030fa54c6b95fe59a01#63f5b20839fae450cf98e030fa54c6b95fe59a01"
+source = "git+https://github.com/nacre-desktop/bead?rev=237a510dc528d082ce4d074bf8a56c1b0587f390#237a510dc528d082ce4d074bf8a56c1b0587f390"
 dependencies = [
  "accesskit",
  "bead-core",
@@ -310,7 +310,7 @@ dependencies = [
 [[package]]
 name = "bead-widgets"
 version = "0.1.0"
-source = "git+https://github.com/nacre-desktop/bead?rev=63f5b20839fae450cf98e030fa54c6b95fe59a01#63f5b20839fae450cf98e030fa54c6b95fe59a01"
+source = "git+https://github.com/nacre-desktop/bead?rev=237a510dc528d082ce4d074bf8a56c1b0587f390#237a510dc528d082ce4d074bf8a56c1b0587f390"
 dependencies = [
  "libc",
  "serde_json",
