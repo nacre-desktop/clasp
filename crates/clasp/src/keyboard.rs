@@ -91,9 +91,10 @@ impl Keyboard {
         let shift = self
             .state
             .mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE);
-        let ctrl = self
-            .state
-            .mod_name_is_active(xkb::MOD_NAME_CTRL, xkb::STATE_MODS_EFFECTIVE);
+        // Ctrl/Alt/Super chords are shortcuts, never password text (AltGr is Mod5, Shift and Caps still type).
+        let chord = [xkb::MOD_NAME_CTRL, xkb::MOD_NAME_ALT, xkb::MOD_NAME_LOGO]
+            .into_iter()
+            .any(|m| self.state.mod_name_is_active(m, xkb::STATE_MODS_EFFECTIVE));
         match sym.raw() {
             0xff08 => return Key::Backspace,
             0xff0d | 0xff8d => return Key::Enter,
@@ -112,7 +113,7 @@ impl Keyboard {
             _ => (),
         }
         // No clipboard, accessibility SetValue, external IME, or editing history.
-        if ctrl {
+        if chord {
             return Key::Ignore;
         }
         let mut codepoint = self.state.key_get_utf32(code);
@@ -183,6 +184,22 @@ mod tests {
         let ctrl = k.state.get_keymap().mod_get_index(xkb::MOD_NAME_CTRL);
         k.modifiers(1 << ctrl, 0, 0, 0);
         assert!(matches!(k.key(46), Key::Ignore));
+    }
+
+    #[test]
+    fn alt_and_super_chords_are_ignored_but_altgr_and_shift_type() {
+        let mut k = keyboard("no", "");
+        let bit = |k: &Keyboard, m| 1 << k.state.get_keymap().mod_get_index(m);
+        for m in [xkb::MOD_NAME_ALT, xkb::MOD_NAME_LOGO, xkb::MOD_NAME_CTRL] {
+            k.modifiers(bit(&k, m), 0, 0, 0);
+            assert!(matches!(k.key(20), Key::Ignore), "{m}");
+        }
+        k.modifiers(bit(&k, "Mod5"), 0, 0, 0);
+        assert!(matches!(k.key(3), Key::Character(64)));
+        k.modifiers(bit(&k, xkb::MOD_NAME_SHIFT), 0, 0, 0);
+        assert!(matches!(k.key(20), Key::Character(84)));
+        k.modifiers(0, 0, 0, 0);
+        assert!(matches!(k.key(20), Key::Character(116)));
     }
 
     #[test]
