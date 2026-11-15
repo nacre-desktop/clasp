@@ -138,6 +138,9 @@ Dependency audit (cargo-audit 0.23.0): 0 vulnerabilities, 4 unmaintained warning
   pam_unix default ([setup](setup.md#pam-policy)).
 - Lock-mode fail-closed behaviour on render failure means a user without a
   working UI must recover from a TTY; this is the designed trade-off.
+- An output added while locked after a Clasp upgrade builds its view from the new
+  package's `/usr/share/clasp/ui` in the old binary; a UI the old binary cannot load
+  fails closed and unlock needs a TTY (C0036: Bead's `Session` loads only from a directory).
 - PAM modules and `unix_chkpwd` may keep their own copies of the password;
   Clasp cannot wipe memory it hands to libpam (DESIGN section 3).
 - Not fuzzed: xkb keymaps and Wayland events (compositor-trusted), PNG/JPEG
