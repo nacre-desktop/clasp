@@ -29,3 +29,6 @@ jobs:
         run: bash tools/check.sh
       - name: Disposable same-user PAM and batched conversations
         run: bash tools/check-pam.sh
+      # fuzz/ is outside the workspace; compile it so refactors of the parsers it includes can't break it unseen.
+      - name: Fuzz targets compile
+        run: cargo check --manifest-path fuzz/Cargo.toml --bins -j2
