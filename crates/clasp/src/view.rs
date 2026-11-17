@@ -20,6 +20,15 @@ const INPUTS: &[(&str, ModelType)] = &[
     ("focus", ModelType::Number),
     ("active", ModelType::Bool),
     ("scale", ModelType::Number),
+    ("light", ModelType::Bool),
+    ("awake", ModelType::Bool),
+    ("wrong", ModelType::Bool),
+    ("grow", ModelType::Number),
+    ("seed", ModelType::Number),
+    ("shake", ModelType::Number),
+    ("family", ModelType::Text),
+    ("display", ModelType::Text),
+    ("display_weight", ModelType::Number),
     ("can_restart", ModelType::Bool),
     ("can_power", ModelType::Bool),
     ("greeter", ModelType::Bool),
@@ -135,7 +144,13 @@ impl View {
             self.session.commit(scene.clone());
             self.scene = scene;
         }
-        Ok(self.scene.clone())
+        let mut scene = self.scene.clone();
+        if !self.greeter {
+            // Bead reserves a 32 px shadow margin around a scene; the lock fills its surface, so lay it flush.
+            scene.offset = (0., 0.);
+            scene.bounds = Rect::new(0., 0., width as f32, height as f32);
+        }
+        Ok(scene)
     }
 
     pub fn state_summary(&self) -> String {
@@ -171,14 +186,16 @@ pub fn blank(width: u32, height: u32) -> Scene {
     }
 }
 
-/// CPU-renders `scene` into premultiplied RGBA pixels.
+/// CPU-renders `scene` (laid out in logical px) at `scale` into premultiplied RGBA pixels
+/// of `width` x `height`.
 pub fn rasterize(
     renderer: &mut dyn Renderer,
     scene: &Scene,
     width: u32,
     height: u32,
+    scale: f32,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
-    renderer.prepare(scene, 1.)?;
+    renderer.prepare(scene, scale)?;
     let mut pixels = vec![0; width as usize * height as usize * 4];
     renderer.render(
         scene,
@@ -186,7 +203,7 @@ pub fn rasterize(
             bytes: &mut pixels,
             width,
             height,
-            scale: 1.,
+            scale,
             format: PixelFormat::Rgba,
         },
         Damage::full(width, height),
@@ -225,6 +242,24 @@ pub fn compose(
     for pixel in canvas.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         pixel[3] = 255;
+    }
+}
+
+/// The lock's faces (text, clock, clock weight): Commissioner Display for the clock and
+/// Commissioner for text once installed, else Clasp's own family. This is the one place the
+/// fallback lives; Bead draws a family it cannot find in its generic face, so the choice is made here.
+pub fn faces() -> (String, String, f64) {
+    let mut fonts = fontdb::Database::new();
+    fonts.load_system_fonts();
+    let has = |name: &str| {
+        fonts
+            .faces()
+            .any(|face| face.families.iter().any(|(family, _)| family == name))
+    };
+    match (has("Commissioner Display"), has("Commissioner")) {
+        (true, true) => ("Commissioner".into(), "Commissioner Display".into(), 300.),
+        (_, true) => ("Commissioner".into(), "Commissioner".into(), 300.),
+        _ => ("IBM Plex Sans".into(), "IBM Plex Sans".into(), 400.),
     }
 }
 
@@ -352,7 +387,7 @@ pub fn check_greeter() -> Result<(), Box<dyn Error>> {
         {
             return Err("greeter created a store-backed text input".into());
         }
-        rasterize(&mut *renderer, &scene, 1280, 960)?;
+        rasterize(&mut *renderer, &scene, 1280, 960, 1.)?;
     }
     println!(
         "CLASP_GREETER_CHECK_OK states=username,secret_prompt,error,session_picker backend=cpu inputs=absent"
@@ -380,7 +415,15 @@ fn default_model() -> BTreeMap<String, Value> {
         ("scale".into(), Value::Number(1.)),
         ("can_restart".into(), Value::Bool(false)),
         ("can_power".into(), Value::Bool(false)),
-        ("mode".into(), Value::Text("bedtime".into())),
+        ("light".into(), Value::Bool(false)),
+        ("awake".into(), Value::Bool(false)),
+        ("wrong".into(), Value::Bool(false)),
+        ("grow".into(), Value::Number(0.)),
+        ("seed".into(), Value::Number(1.)),
+        ("shake".into(), Value::Number(0.)),
+        ("family".into(), Value::Text("IBM Plex Sans".into())),
+        ("display".into(), Value::Text("IBM Plex Sans".into())),
+        ("display_weight".into(), Value::Number(400.)),
         ("greeter".into(), Value::Bool(false)),
         ("username".into(), Value::Text(String::new())),
         ("visible_text".into(), Value::Text(String::new())),
@@ -427,6 +470,14 @@ fn checked_model(
             Value::Number(number) if key == "scale" && !(0.75..=1.5).contains(number) => {
                 return Err("invalid auth-view scale".into());
             }
+            Value::Number(number)
+                if (key == "grow" && !(0.0..=1.0).contains(number))
+                    || (key == "seed" && !(0.0..=2.0).contains(number))
+                    || (key == "shake" && !(-40.0..=40.0).contains(number))
+                    || (key == "display_weight" && !(1.0..=1000.0).contains(number)) =>
+            {
+                return Err("invalid field animation value".into());
+            }
             _ => (),
         }
     }
@@ -440,6 +491,32 @@ fn checked_model(
 mod tests {
     use super::*;
 
+    fn texts(scene: &Scene) -> Vec<String> {
+        scene
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                bead_render::Primitive::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn lock_scene(view: &mut View, edit: impl FnOnce(&mut BTreeMap<String, Value>)) -> Scene {
+        let mut model = default_model();
+        edit(&mut model);
+        // The laptop: 2880x1800 physical at scale 1.5 is a 1920x1200 logical view.
+        view.render(1920, 1200, model).unwrap()
+    }
+
+    fn lock_view() -> View {
+        View::new(
+            package(&crate::ui_root(), false).unwrap(),
+            crate::appearance::palette(None),
+        )
+        .unwrap()
+    }
+
     fn render_layout_case(greeter: bool, count: f64, expected: Option<&str>) {
         let palette = crate::appearance::palette(None);
         let mut view = if greeter {
@@ -448,26 +525,19 @@ mod tests {
             View::new(package(&crate::ui_root(), false).unwrap(), palette).unwrap()
         };
         let mut model = default_model();
-        model.remove("mode");
         model.insert("layout".into(), Value::Text("Norwegian".into()));
         model.insert("layout_count".into(), Value::Number(count));
-        let scene = view.render(1280, 960, model).unwrap();
-        let text: Vec<&str> = scene
-            .primitives
-            .iter()
-            .filter_map(|primitive| match primitive {
-                bead_render::Primitive::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let text = texts(&view.render(1280, 960, model).unwrap());
         match expected {
+            // The lock's pill shows the layout code; the greeter's chip names the layout.
+            Some(_) if !greeter => assert!(text.iter().any(|line| line == "NO"), "{text:?}"),
             Some(name) => assert!(
                 text.iter()
                     .any(|line| line.contains(name) && line.contains("F12")),
                 "layout chip missing in greeter={greeter}"
             ),
             None => assert!(
-                !text.iter().any(|line| line.contains("F12")),
+                !text.iter().any(|line| line.contains("F12") || line == "NO"),
                 "layout chip unexpectedly visible in greeter={greeter}"
             ),
         }
@@ -485,16 +555,15 @@ mod tests {
     fn runtime_palette_reaches_lock_clock_and_overlay_stays_transparent_outside_ui() {
         let mut palette = crate::appearance::palette(None);
         let expected = [0x66, 0x93, 0xb0, 0xff];
-        std::sync::Arc::make_mut(&mut palette.0).insert("primary".into(), expected);
+        std::sync::Arc::make_mut(&mut palette.0).insert("ink".into(), expected);
         let mut view = View::new(package(&crate::ui_root(), false).unwrap(), palette).unwrap();
-        let mut model = default_model();
-        model.remove("mode");
+        let model = default_model();
         let scene = view.render(1280, 960, model).unwrap();
         let clock_color = scene
             .primitives
             .iter()
             .find_map(|primitive| match primitive {
-                bead_render::Primitive::Text { text, color, .. } if text == "12" => Some(*color),
+                bead_render::Primitive::Text { text, color, .. } if text == "12:00" => Some(*color),
                 _ => None,
             });
         assert_eq!(clock_color, Some(expected));
@@ -506,7 +575,7 @@ mod tests {
         )), "lock overlay must not add an opaque full-viewport background");
 
         let mut renderer = bead_render::renderer(bead_render::RendererKind::Cpu).unwrap();
-        let pixels = rasterize(&mut *renderer, &scene, 1280, 960).unwrap();
+        let pixels = rasterize(&mut *renderer, &scene, 1280, 960, 1.).unwrap();
         for (x, y) in [(0, 0), (1279, 0), (0, 959), (1279, 959)] {
             assert_eq!(
                 pixels[(y * 1280 + x) * 4 + 3],
@@ -517,73 +586,80 @@ mod tests {
     }
 
     #[test]
-    fn plain_password_prompt_uses_placeholder_and_other_prompts_remain_visible() {
-        let mut view = View::new(
-            package(&crate::ui_root(), false).unwrap(),
-            crate::appearance::palette(None),
-        )
-        .unwrap();
-        let mut model = default_model();
-        model.remove("mode");
-        model.insert("prompt".into(), Value::Text(" Password: ".into()));
-        let scene = view.render(1280, 960, model.clone()).unwrap();
-        let placeholder_height = scene
-            .primitives
-            .iter()
-            .find_map(|primitive| match primitive {
-                bead_render::Primitive::Text { text, rect, .. }
-                    if text == "Enter your password  →" =>
-                {
-                    Some(rect.h)
-                }
-                _ => None,
-            });
-        assert!(placeholder_height.is_some_and(|height| height >= 18.));
-
-        model.insert("prompt".into(), Value::Text(String::new()));
-        let scene = view.render(1280, 960, model.clone()).unwrap();
-        assert!(scene.primitives.iter().any(|primitive| matches!(
-            primitive,
-            bead_render::Primitive::Text { text, .. } if text == "Enter your password  →"
-        )));
-
-        model.insert("prompt".into(), Value::Text("Password".into()));
-        model.insert("bullets".into(), Value::Number(1.));
-        let scene = view.render(1280, 960, model.clone()).unwrap();
-        assert!(scene.primitives.iter().any(|primitive| matches!(
-            primitive,
-            bead_render::Primitive::Text { text, rect, .. }
-                if text == "●" && rect.h >= 18.
-        )));
-
-        model.insert("bullets".into(), Value::Number(0.));
-        model.insert("prompt".into(), Value::Text("One-time code:".into()));
-        let scene = view.render(1280, 960, model).unwrap();
-        assert!(scene.primitives.iter().any(|primitive| matches!(
-            primitive,
-            bead_render::Primitive::Text { text, .. } if text == "One-time code:"
-        )));
+    fn lock_states_choose_their_labels_chip_message_and_seed_count() {
+        let mut view = lock_view();
+        let has = |scene: &Scene, line: &str| texts(scene).iter().any(|t| t == line);
+        // Rest: the pearl waits with "Type to unlock"; no chip, no message.
+        let scene = lock_scene(&mut view, |_| {});
+        assert!(has(&scene, "Type to unlock") && !has(&scene, "Password"));
+        // Typing: "Password" for a plain prompt, other PAM prompts shown as they are.
+        let typing = |view: &mut View, prompt: &str, count: f64, extra: &[(&str, Value)]| {
+            let extra = extra.to_vec();
+            lock_scene(view, |m| {
+                m.insert("awake".into(), Value::Bool(true));
+                m.insert("grow".into(), Value::Number(1.));
+                m.insert("prompt".into(), Value::Text(prompt.into()));
+                m.insert("bullets".into(), Value::Number(count));
+                m.extend(extra.into_iter().map(|(k, v)| (k.to_string(), v)));
+            })
+        };
+        let scene = typing(&mut view, " Password: ", 4., &[]);
+        assert!(
+            has(&scene, "Password") && !has(&scene, "Type to unlock") && !has(&scene, "Caps Lock")
+        );
+        assert!(has(
+            &typing(&mut view, "One-time code:", 0., &[]),
+            "One-time code:"
+        ));
+        // Caps Lock chip, and the wrong-password message in the message slot.
+        let scene = typing(&mut view, "Password", 4., &[("caps", Value::Bool(true))]);
+        assert!(has(&scene, "Caps Lock") && has(&scene, "Password"));
+        let scene = typing(&mut view, "Password", 4., &[("wrong", Value::Bool(true))]);
+        assert!(has(&scene, "Wrong password. Try again."));
+        let scene = typing(
+            &mut view,
+            "Password",
+            0.,
+            &[("status", Value::Text("Display error".into()))],
+        );
+        assert!(has(&scene, "Display error"));
+        // At most 20 seeds are drawn, whatever the length.
+        let seeds = |scene: &Scene| {
+            scene
+                .primitives
+                .iter()
+                .filter(|p| matches!(p, bead_render::Primitive::Rounded { radial: Some(_), rect, .. } if rect.w < 20. && rect.w > 11.))
+                .count()
+        };
+        assert_eq!(seeds(&typing(&mut view, "Password", 4., &[])), 4 + 1);
+        assert_eq!(seeds(&typing(&mut view, "Password", 25., &[])), 20 + 1);
+        // A second output shows the note and no field.
+        let scene = lock_scene(&mut view, |m| {
+            m.insert("active".into(), Value::Bool(false));
+        });
+        assert!(has(&scene, "Locked. Unlock on the main screen."));
+        assert!(
+            view.session
+                .paint_bounds("lock-frame.auth-controls")
+                .is_none()
+        );
     }
 
     #[test]
     fn no_editable_nodes_and_pearl_stays_fixed_on_error_and_caps() {
-        let mut view = View::new(
-            package(&crate::ui_root(), false).unwrap(),
-            crate::appearance::palette(None),
-        )
-        .unwrap();
-        let mut model = default_model();
-        model.remove("mode");
-        model.insert("scale".into(), Value::Number(1.5));
-        view.render(1280, 960, model.clone()).unwrap();
-        let pearl = "lock-frame.auth-controls.password-pearl-position.password-pearl";
+        let mut view = lock_view();
+        let awake = |m: &mut BTreeMap<String, Value>| {
+            m.insert("awake".into(), Value::Bool(true));
+            m.insert("grow".into(), Value::Number(1.));
+        };
+        lock_scene(&mut view, awake);
+        let pearl = "lock-frame.auth-controls.field-row.password-pearl";
         let before = view
             .session
             .paint_bounds(pearl)
             .expect("password pearl must be drawn");
-        assert!((230. ..260.).contains(&before.w));
-        assert!((40. ..48.).contains(&before.h));
-        assert!(before.y >= 0. && before.y + before.h <= 960.);
+        assert_eq!((before.w, before.h), (496., 75.));
+        assert!(before.y >= 0. && before.y + before.h <= 1200.);
         assert!(
             view.session
                 .view_nodes()
@@ -591,12 +667,11 @@ mod tests {
                 .all(|node| node.input.is_none()),
             "authentication must never create a store-backed input"
         );
-        model.insert("caps".into(), Value::Bool(true));
-        model.insert(
-            "status".into(),
-            Value::Text("Authentication failed. Try again.".into()),
-        );
-        view.render(1280, 960, model).unwrap();
+        lock_scene(&mut view, |m| {
+            awake(m);
+            m.insert("caps".into(), Value::Bool(true));
+            m.insert("wrong".into(), Value::Bool(true));
+        });
         let after = view.session.paint_bounds(pearl).unwrap();
         assert_eq!(
             (before.x, before.y, before.w, before.h),
@@ -624,9 +699,7 @@ mod tests {
         let pkg = package(&dir.join("ui"), false).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let mut view = View::new(pkg, crate::appearance::palette(None)).unwrap();
-        let mut model = default_model();
-        model.remove("mode");
-        let scene = view.render(1280, 960, model).unwrap();
+        let scene = view.render(1280, 960, default_model()).unwrap();
         assert!(!scene.primitives.is_empty());
     }
 }

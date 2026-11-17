@@ -260,7 +260,7 @@ fn check() -> Result<(), Box<dyn std::error::Error>> {
             Value::Number(secret.as_bytes().len() as f64),
         );
         let scene = view.render(1280, 960, model)?;
-        for expected in ["10", "42", "PM", "WEDNESDAY · 11 NOV"] {
+        for expected in ["10:42", "PM", "WEDNESDAY · 11 NOV"] {
             if !scene
                 .primitives
                 .iter()
@@ -269,7 +269,7 @@ fn check() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("required auth content was not rendered".into());
             }
         }
-        view::rasterize(&mut *renderer, &scene, 1280, 960)?;
+        view::rasterize(&mut *renderer, &scene, 1280, 960, 1.)?;
         if view.state_summary().contains("clasp-boundary-sentinel") {
             return Err("secret boundary violated".into());
         }

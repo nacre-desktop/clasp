@@ -1,185 +1,142 @@
 -- SPDX-License-Identifier: GPL-3.0-only
+-- The lock's v6 look ("Lacquer and inlay"). Sizes are logical px (the design's 1440x900 board x 4/3); Rust
+-- renders this view at its logical size and scales the raster;
+-- colours are palette token keys only. The veil and wallpaper are drawn by Rust beneath this view.
 local ui = require("bead.ui")
 local kit = require("bead.kit")
+local pearl = require("./pearl")
 local t = require("./tokens")
 
-local scale = math.clamp(ui.resolve_for_check(ui.bind("scale")), 0.75, 1.5)
-local compact = ui.resolve_for_check(ui.bind("bead.viewport.width")) < 700
-local active = ui.resolve_for_check(ui.bind("active"))
-local focus = ui.resolve_for_check(ui.bind("focus"))
-local bullets = math.clamp(math.floor(ui.resolve_for_check(ui.bind("bullets"))), 0, 1024)
-local hour = ui.resolve_for_check(ui.bind("hour"))
-local minute = ui.resolve_for_check(ui.bind("minute"))
-local period = ui.resolve_for_check(ui.bind("period"))
-local layout = ui.resolve_for_check(ui.bind("layout"))
-local layout_count = ui.resolve_for_check(ui.bind("layout_count"))
-local date = string.upper(ui.resolve_for_check(ui.bind("date")))
-local prompt = ui.resolve_for_check(ui.bind("prompt"))
-local status = ui.resolve_for_check(ui.bind("status"))
-local caps = ui.resolve_for_check(ui.bind("caps"))
-local mode = ui.resolve_for_check(ui.bind("mode"))
-local can_restart = ui.resolve_for_check(ui.bind("can_restart"))
-local can_power = ui.resolve_for_check(ui.bind("can_power"))
-local g = t.geometry
-local s = t.size
-local spacing = t.spacing
+local function get(name) return ui.resolve_for_check(ui.bind(name)) end
+local active, awake, wrong, light, caps = get("active"), get("awake"), get("wrong"), get("light"), get("caps")
+local focus, layout, layout_count = get("focus"), get("layout"), get("layout_count")
+local shown = math.clamp(math.floor(get("bullets")), 0, 1024)
+local seeds = math.min(shown, 20)
+local family, display, dweight = get("family"), get("display"), get("display_weight")
+local minute, period, date = get("minute"), get("period"), get("date")
+local time = tostring(tonumber(get("hour")) or get("hour")) .. ":" .. minute
+local prompt = string.gsub(get("prompt"), "^%s*(.-)%s*$", "%1")
+local label = (prompt == "" or prompt == "Password:" or prompt == "Password") and "Password" or prompt
+local status = get("status")
+local can_restart, can_power = get("can_restart"), get("can_power")
 
-local clock = require("./clock")(hour, minute, period, date, scale, compact)
-
-local root = {
-    id = "lock-frame",
-    width = "100%",
-    height = "100%",
-}
-table.insert(root, clock)
-
-if active then
-    local normalized_prompt = string.gsub(prompt, "^%s*(.-)%s*$", "%1")
-    local plain_password_prompt = normalized_prompt == ""
-        or normalized_prompt == "Password:" or normalized_prompt == "Password"
-    local bullet_text = string.rep("● ", bullets)
-    if bullets > 0 then bullet_text = string.sub(bullet_text, 1, -4) end
-    local field_text = bullets > 0 and bullet_text
-        or (plain_password_prompt and "Enter your password  →" or prompt)
-    local controls = {
-        id = "auth-controls",
-        position = "absolute",
-        left = g.auth_offset * scale,
-        top = g.auth_offset * scale,
-        width = "100%",
-        height = "100%",
-    }
-    table.insert(controls, ui.Text {
-        id = "auth-status",
-        position = "absolute",
-        left = 0,
-        top = tostring(g.status_top * 100) .. "%",
-        text = status ~= "" and status or " ",
-        width = "100%",
-        height = s.status * scale * 1.6,
-        family = t.family,
-        font_size = s.status * scale,
-        color = status ~= "" and "error" or "onSurfaceVariant",
-        text_align = "center",
-    })
-    table.insert(controls, ui.Row {
-        id = "password-pearl-position",
-        position = "absolute",
-        left = 0,
-        top = tostring(g.pearl_top * 100) .. "%",
-        width = "100%",
-        height = g.pearl_height * scale,
-        align = "center",
-        justify = "center",
-        kit.Button {
-            id = "password-pearl",
-            text = field_text,
-            width = g.pearl_width * scale,
-            height = g.pearl_height * scale,
-            padding = 0,
-            padding_left = spacing.xs * scale,
-            padding_right = spacing.xs * scale,
-            padding_top = 0,
-            padding_bottom = 0,
-            radius = g.panel_radius * scale,
-            family = t.family,
-            font_size = (bullets > 0 and s.bullet or (plain_password_prompt and s.prompt or s.body)) * scale,
-            fill = ui.alpha("surfaceContainer", 0.69),
-            color = "onSurface",
-            text_align = "center",
-            selected = focus == 0,
-            selected_fill = ui.alpha("surfaceContainer", 0.69),
-            border_color = focus == 0 and ui.alpha("primary", 0.31) or "outlineVariant",
-            border_width = 1,
-            aria_label = "Password entry; secret text is never displayed",
-            on_activate = ui.action("submit"),
-        },
-    })
-    table.insert(controls, ui.Text {
-        id = "caps-lock",
-        position = "absolute",
-        left = 0,
-        top = tostring(g.caps_top * 100) .. "%",
-        text = caps and "CAPS LOCK" or " ",
-        width = "100%",
-        height = s.status * scale * 1.6,
-        family = t.family,
-        font_size = s.status * scale,
-        color = "onSurface",
-        text_align = "center",
-    })
-    local mode_layout = { id = "mode-layout", position = "absolute", left = 0,
-        bottom = tostring(g.actions_bottom * 100) .. "%", width = "100%",
-        height = t.geometry.action_height * scale, align = "center", justify = "center", gap = spacing.sm * scale }
-    table.insert(mode_layout, ui.Row {
-        id = "mode-icons",
-        width = g.mode_width * scale,
-        height = t.geometry.action_height * scale,
-        align = "center",
-        justify = "center",
-        gap = spacing.sm * scale,
-        ui.Text { id = "mode", text = string.lower(mode), width = g.mode_icon_width * scale,
-            height = s.body * scale * 1.5, family = t.symbol_family, font_size = s.body * scale,
-            color = "primary", text_align = "center" },
-        ui.Text { id = "lock-icon", text = "lock", width = g.mode_icon_width * scale,
-            height = s.body * scale * 1.5, family = t.symbol_family, font_size = s.body * scale,
-            color = "primary", text_align = "center" },
-    })
-    if layout_count > 1 then table.insert(mode_layout, kit.Button {
-            id = "layout-toggle",
-            text = layout .. "  ·  F12",
-            position = "absolute",
-            top = 0,
-            right = g.layout_right * scale,
-            width = g.layout_width * scale,
-            height = t.geometry.action_height * scale,
-            family = t.family,
-            font_size = s.status * scale,
-            selected = focus == 1,
-            selected_fill = "primaryContainer",
-            border_color = focus == 1 and "primary" or "outlineVariant",
-            border_width = focus == 1 and 1 or 0.5,
-            aria_label = "Keyboard layout " .. layout .. ". Press F12 to switch.",
-            on_activate = ui.action("layout_next"),
-        }) end
-    table.insert(controls, ui.Row(mode_layout))
-    if can_restart or can_power then
-        local power = {
-            id = "power-controls",
-            position = "absolute",
-            left = 0,
-            bottom = tostring(g.power_bottom * 100) .. "%",
-            width = "100%",
-            height = t.geometry.action_height * scale,
-            align = "center",
-            justify = "center",
-            gap = spacing.sm * scale,
-        }
-        if can_restart then
-            table.insert(power, kit.Button {
-                id = "restart",
-                text = "Restart",
-                height = t.geometry.action_height * scale,
-                selected = focus == 2,
-                selected_fill = "primaryContainer",
-                aria_label = "Restart computer; press Enter twice to confirm",
-                on_activate = ui.action("restart"),
-            })
-        end
-        if can_power then
-            table.insert(power, kit.Button {
-                id = "poweroff",
-                text = "Power off",
-                height = t.geometry.action_height * scale,
-                selected = focus == 3,
-                selected_fill = "primaryContainer",
-                aria_label = "Power off; press Enter twice to confirm",
-                on_activate = ui.action("poweroff"),
-            })
-        end
-        table.insert(controls, ui.Row(power))
-    end
-    table.insert(root, ui.Box(controls))
+local second = not active
+local cs = get("bead.viewport.width") < 700 and 0.6 or 1
+local function measure(str, family, size, weight) return str == "" and 0 or ui.text_width(str, family, size, weight) end
+local function text(id, str, size, weight, color, p)
+    p = p or {}
+    p.id, p.text, p.family, p.font_size, p.font_weight, p.color = id, str, p.family or family, size, weight, color
+    p.width = p.width or measure(str, p.family, size, weight) + 2
+    p.height = p.height or size * 1.3
+    return ui.Text(p)
 end
 
+local root = { id = "lock-frame", width = "100%", height = "100%" }
+
+-- The clock and date: offset left, or centred on a second output.
+local size = (second and 160 or 235) * cs
+table.insert(root, ui.Column {
+    id = "clock", position = "absolute", left = second and 0 or "8%", top = second and "30%" or "21%",
+    width = second and "100%" or nil, align = second and "center" or "start", gap = (second and 21 or 17.5) * cs,
+    ui.Row {
+        id = "clock-digits", width = second and "100%" or nil, height = size * 0.9, align = "start",
+        justify = second and "center" or nil, gap = 19 * cs,
+        -- CSS line-height .9: the glyphs sit .305 em above where Bead's 1.4 em line puts them.
+        text("time", time, size, dweight, "ink", { family = display, translate_y = -0.305 * size }),
+        ui.Column { id = "period-slot", padding_top = 21 * cs, text("period", period, 29 * cs, 400, "primary") },
+    },
+    ui.Row { id = "date-row", width = second and "100%" or nil, justify = second and "center" or nil,
+        padding_left = second and 0 or 8 * cs, text("date", date, 27 * cs, 400, "ink") },
+})
+if second then
+    table.insert(root, text("locked-note", "Locked. Unlock on the main screen.", 17, 500, "ink2",
+        { position = "absolute", left = 0, bottom = "12%", width = "100%", text_align = "center" }))
+    return ui.Box(root)
+end
+
+-- The field: a pearl alone at rest; grown with a thread, one seed per character and a caret once a key is pressed.
+local field_w = awake and (75 + (496 - 75) * get("grow")) or 75
+local area_w = (field_w - 78)
+local body = { id = "field-body", width = "100%", height = "100%", align = "center",
+    justify = awake and "start" or "center", gap = 16, padding_left = awake and 19 or 0,
+    pearl("pearl", 19, true) }
+if awake and area_w >= 14 then
+    local gap = math.min(15, (area_w - 12 * seeds - 3) / math.max(seeds, 1))
+    local row = { id = "seeds", position = "absolute", left = 0, top = 0, height = 27, align = "center", gap = gap }
+    for i = 1, seeds do
+        local grown = i == seeds and get("seed") or 1
+        table.insert(row, ui.Row { id = "seed-" .. i, width = 12, height = 12, align = "center", justify = "center",
+            wrong and ui.Box { id = "knot", width = 8, height = 8, radius = 4, fill = "signal" }
+                or pearl("pearl", 12 * grown) })
+    end
+    if not wrong then
+        table.insert(row, ui.Box { id = "caret", width = 3, height = 27, radius = 1.5, fill = "ink" })
+    end
+    table.insert(body, ui.Box { id = "seeds-area", width = area_w, height = 27,
+        ui.Box { id = "thread", position = "absolute", left = 0, top = 13, width = area_w, height = 1,
+            fill = "transparent", radial = { { cx = 0, cy = .5, rx = 1, ry = 4, stops = {
+                { 0, ui.alpha("orientRose", .7) }, { .333, ui.alpha("orientLilac", .7) },
+                { .667, ui.alpha("orientIce", .55) }, { 1, ui.alpha("orientMint", .2) } } } } },
+        ui.Row(row) })
+end
+local field = kit.Button {
+    id = "password-pearl", width = field_w, height = 75, padding = 0, radius = 37.5,
+    translate_x = get("shake"), press_scale = 1,
+    fill = ui.alpha("surface", light and (awake and .90 or .84) or .82),
+    hover_fill = ui.alpha("surface", light and (awake and .90 or .84) or .82),
+    border_color = wrong and "signal" or ui.alpha("ink", .09), border_width = (wrong and 2 or 1),
+    aria_label = "Password entry; secret text is never displayed", on_activate = ui.action("submit"),
+    ui.Row(body),
+}
+
+-- Beneath the field: the message, the label ("Type to unlock" at rest) and the Caps Lock chip.
+local meta = { id = "meta", position = "absolute", left = 0, top = (75 + 16), width = "100%", height = 32,
+    align = "center", justify = "center", gap = 13 }
+local msg = wrong and "Wrong password. Try again." or status
+if msg ~= "" then table.insert(meta, text("auth-status", msg, 17, 500, "signal")) end
+if not wrong then
+    table.insert(meta, text("label", awake and label or "Type to unlock", 17, 500, ui.alpha("ink", .86)))
+end
+if caps and awake then
+    table.insert(meta, ui.Row { id = "caps-lock", height = 32, padding_left = 13, padding_right = 13,
+        radius = 16, fill = "primary", align = "center", gap = 8,
+        text("caps-icon", "arrow_upward", 19, 400, "onPrimary", { family = t.symbol_family, width = 19 }),
+        text("caps-text", "Caps Lock", 17, 500, "onPrimary") })
+end
+table.insert(root, ui.Box { id = "auth-controls", position = "absolute", left = 0, bottom = "13%", width = "100%",
+    height = 75, ui.Row { id = "field-row", width = "100%", height = 75, justify = "center", field }, ui.Row(meta) })
+
+-- The corner: layout code, restart, power off, 59 px pills in the bottom right.
+local function pill(id, index, icon, aria, action, code)
+    local w = 59
+    local face = ui.Text { id = id .. "-icon", text = icon, width = 21, height = 28, family = t.symbol_family,
+        font_size = 21, color = "icon", text_align = "center" }
+    if code then
+        w = (32 + 21 + 8) + measure(code, family, 16, 500)
+        face = ui.Row { id = id .. "-face", align = "center", gap = 8, face, text(id .. "-code", code, 16, 500, "ink") }
+    end
+    return kit.Button {
+        id = id, width = w, height = 59, padding = 0, radius = 29.5, press_scale = 1,
+        fill = ui.alpha("surface", .84), hover_fill = ui.alpha("surface", .84),
+        border_color = focus == index and "primary" or ui.alpha("ink", .14), border_width = (focus == index and 2 or 1),
+        aria_label = aria, on_activate = ui.action(action),
+        ui.Row { id = id .. "-body", width = "100%", height = "100%", align = "center", justify = "center", face },
+    }, w
+end
+local corner = { id = "corner", position = "absolute", right = 37, bottom = 35, height = 59, align = "center", gap = 11 }
+local width, count = 0, 0
+local function add(button, w)
+    table.insert(corner, button)
+    width, count = width + w, count + 1
+end
+if layout_count > 1 then
+    local code = string.match(layout, "%((%u%u)%)") or string.upper(string.sub(layout, 1, 2))
+    add(pill("layout-toggle", 1, "keyboard", "Keyboard layout " .. layout .. ". Press F12 to switch.", "layout_next", code))
+end
+if can_restart then add(pill("restart", 2, "restart_alt", "Restart computer; press Enter twice to confirm", "restart")) end
+if can_power then add(pill("poweroff", 3, "power_settings_new", "Power off; press Enter twice to confirm", "poweroff")) end
+if count > 0 then
+    corner.width = width + (count - 1) * 11
+    table.insert(root, ui.Row(corner))
+end
 return ui.Box(root)

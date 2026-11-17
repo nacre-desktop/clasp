@@ -13,6 +13,8 @@ pub struct Keyboard {
 pub enum Key {
     Character(u32),
     Backspace,
+    /// Ctrl+Backspace: the whole password.
+    Clear,
     Enter,
     Escape,
     Tab(bool),
@@ -95,8 +97,11 @@ impl Keyboard {
         let chord = [xkb::MOD_NAME_CTRL, xkb::MOD_NAME_ALT, xkb::MOD_NAME_LOGO]
             .into_iter()
             .any(|m| self.state.mod_name_is_active(m, xkb::STATE_MODS_EFFECTIVE));
+        let ctrl = self
+            .state
+            .mod_name_is_active(xkb::MOD_NAME_CTRL, xkb::STATE_MODS_EFFECTIVE);
         match sym.raw() {
-            0xff08 => return Key::Backspace,
+            0xff08 => return if ctrl { Key::Clear } else { Key::Backspace },
             0xff0d | 0xff8d => return Key::Enter,
             0xff1b => {
                 self.reset();
@@ -200,6 +205,18 @@ mod tests {
         assert!(matches!(k.key(20), Key::Character(84)));
         k.modifiers(0, 0, 0, 0);
         assert!(matches!(k.key(20), Key::Character(116)));
+    }
+
+    #[test]
+    fn ctrl_backspace_clears_and_ctrl_does_not_stick() {
+        let mut k = keyboard("no", "");
+        let ctrl = 1 << k.state.get_keymap().mod_get_index(xkb::MOD_NAME_CTRL);
+        assert!(matches!(k.key(14), Key::Backspace));
+        k.modifiers(ctrl, 0, 0, 0);
+        assert!(matches!(k.key(14), Key::Clear));
+        k.modifiers(0, 0, 0, 0);
+        assert!(matches!(k.key(14), Key::Backspace));
+        assert!(matches!(k.key(30), Key::Character(97)));
     }
 
     #[test]

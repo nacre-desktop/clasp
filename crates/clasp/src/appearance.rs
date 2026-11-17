@@ -330,10 +330,27 @@ pub fn motion_token(name: &str) -> f32 {
 }
 
 pub fn palette(path: Option<&Path>) -> Palette {
-    let read = || -> Result<Palette, Box<dyn std::error::Error>> {
+    theme(path).0
+}
+
+/// The lock's palette and whether its `mode` is light. v6 token keys an older palette lacks
+/// come from a legacy role or a literal: this one table is all to delete once Shell exports them.
+const V6_FALLBACK: &[(&str, &str)] = &[
+    ("ink", "onSurface"),
+    ("ink2", "onSurfaceVariant"),
+    ("icon", "primary"),
+    ("signal", "error"),
+    ("orientRose", "#f3c7d7"),
+    ("orientLilac", "#d4c6f3"),
+    ("orientIce", "#b9d5f3"),
+    ("orientMint", "#bfe9d9"),
+];
+
+pub fn theme(path: Option<&Path>) -> (Palette, bool) {
+    let read = || -> Result<(Palette, bool), Box<dyn std::error::Error>> {
         let path = std::ffi::CString::new(path.ok_or("no palette")?.as_os_str().as_bytes())?;
         let bytes = read_export_file(libc::AT_FDCWD, &path, 65536, unsafe { libc::getuid() })?;
-        validate_palette_content(
+        let palette = validate_palette_content(
             &bytes,
             &[
                 "background",
@@ -359,11 +376,27 @@ pub fn palette(path: Option<&Path>) -> Palette {
                 ("onSurface", "primaryContainer", 4.5),
                 ("primary", "surfaceContainerHigh", 3.0),
             ],
-        )
+        )?;
+        let light = serde_json::from_slice::<serde_json::Value>(&bytes)?["mode"] == "light";
+        Ok((palette, light))
     };
-    read().unwrap_or_else(|_| {
-        Palette::parse(include_bytes!("../../../assets/palette.json")).expect("bundled palette")
-    })
+    let (mut palette, light) = read().unwrap_or_else(|_| {
+        let bundled = include_bytes!("../../../assets/palette.json");
+        (Palette::parse(bundled).expect("bundled palette"), false)
+    });
+    for (key, from) in V6_FALLBACK {
+        if !palette.0.contains_key(*key) {
+            let colour = match from.strip_prefix('#') {
+                Some(hex) => {
+                    let n = u32::from_str_radix(hex, 16).expect("literal fallback");
+                    [(n >> 16) as u8, (n >> 8) as u8, n as u8, 255]
+                }
+                None => palette.get(from).expect("validated legacy role"),
+            };
+            Arc::make_mut(&mut palette.0).insert((*key).into(), colour);
+        }
+    }
+    (palette, light)
 }
 
 fn contrast(a: [u8; 4], b: [u8; 4]) -> f64 {
@@ -453,6 +486,31 @@ impl Backdrop {
             sharp: fit(&wallpaper.sharp),
             blurred: fit(&wallpaper.blurred),
         }
+    }
+    /// Bakes the lock veil into both images, once with the blur cache: a left-to-right gradient
+    /// over a bottom one, in the design's dark or light tone.
+    pub fn veiled(mut self, light: bool) -> Self {
+        let (tone, left, bottom) = if light {
+            ([250., 246., 248.], [0.70, 0.16, 0.30], 0.62)
+        } else {
+            ([5., 6., 9.], [0.66, 0.16, 0.30], 0.60)
+        };
+        let (width, height) = self.sharp.dimensions();
+        let across = |x: f32| match x {
+            x if x < 0.62 => left[0] + (left[1] - left[0]) * x / 0.62,
+            x => left[1] + (left[2] - left[1]) * (x - 0.62) / 0.38,
+        };
+        for image in [&mut self.sharp, &mut self.blurred] {
+            for (x, y, pixel) in image.enumerate_pixels_mut() {
+                let up = 1. - y as f32 / height as f32;
+                let below = bottom * (1. - up / 0.42).max(0.);
+                let alpha = 1. - (1. - across(x as f32 / width as f32)) * (1. - below);
+                for (c, tone) in pixel.0[..3].iter_mut().zip(tone) {
+                    *c = (f32::from(*c) * (1. - alpha) + tone * alpha) as u8;
+                }
+            }
+        }
+        self
     }
     pub fn paint(&self, pixels: &mut [u8], amount: f32, reveal: f32) {
         let mix = (amount.clamp(0., 1.) * 255.) as u16;

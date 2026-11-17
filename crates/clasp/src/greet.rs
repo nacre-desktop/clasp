@@ -370,7 +370,7 @@ impl App {
             self.retry_user.is_some(),
             Instant::now(),
             self.retry,
-        ) && matches!(key, Key::Character(_) | Key::Backspace)
+        ) && matches!(key, Key::Character(_) | Key::Backspace | Key::Clear)
         {
             return;
         }
@@ -441,7 +441,8 @@ impl App {
                     self.status = "Enter confirms power action · Escape cancels".into();
                 }
             }
-            Key::Backspace if !self.busy() => {
+            // The greeter keeps its one-character Backspace for Ctrl+Backspace too.
+            Key::Backspace | Key::Clear if !self.busy() => {
                 if self.focus == 4 {
                     if self.style.is_some() {
                         self.cancel();
@@ -733,7 +734,7 @@ impl App {
         let overlay = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || -> Result<_, Box<dyn std::error::Error>> {
                 let scene = self.view.render(w, h, model)?;
-                crate::view::rasterize(&mut *self.renderer, &scene, w, h)
+                crate::view::rasterize(&mut *self.renderer, &scene, w, h, 1.)
             },
         ))
         .unwrap_or_else(|_| Err("view rendering failed".into()))?;

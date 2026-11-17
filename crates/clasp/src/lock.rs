@@ -42,7 +42,7 @@ use std::{
 use wayland_client::{
     Connection, QueueHandle, WEnum,
     globals::registry_queue_init,
-    protocol::{wl_keyboard, wl_output, wl_seat, wl_surface},
+    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
 };
 
 pub struct Options {
@@ -64,6 +64,7 @@ struct Output {
     healthy: bool,
 }
 struct NativeKeyboard;
+struct NativePointer;
 struct App {
     compositor: CompositorState,
     outputs: OutputState,
@@ -74,9 +75,12 @@ struct App {
     owner: Option<SessionLock>,
     surfaces: Vec<Output>,
     keyboards: Vec<(wl_seat::WlSeat, wl_keyboard::WlKeyboard)>,
+    pointers: Vec<(wl_seat::WlSeat, wl_pointer::WlPointer)>,
     keyboard: Option<Keyboard>,
     renderer: Box<dyn Renderer>,
     palette: bead_render::Palette,
+    light: bool,
+    faces: (String, String, f64),
     // None when the UI failed to load: views then fail as before and the lock never turns healthy.
     package: Option<std::sync::Arc<bead_ui::UiPackage>>,
     secret: SecretBuffer,
@@ -98,6 +102,13 @@ struct App {
     /// The last tick moved an animation, so the next one advances by real time.
     moving: bool,
     last_clock: libc::time_t,
+    /// First key since rest: the field grows from here. None is the rest state.
+    awake: Option<Instant>,
+    /// The newest seed's start, and the failure's start with the knots it shows.
+    seed_at: Instant,
+    wrong: Option<(Instant, usize)>,
+    /// The field's (grow, seed, shake) as of the last tick.
+    motion: [f32; 3],
     power_caps: Receiver<(bool, bool)>,
     can_power: (bool, bool),
     power_result: Option<Receiver<&'static str>>,
@@ -128,7 +139,7 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let minute = minute_timer(&event_loop.handle())?;
     rendezvous.wake_on_connect(&event_loop.handle())?;
     let shm = Shm::bind(&globals, &qh)?;
-    let palette = appearance::palette(options.palette.as_deref());
+    let (palette, light) = appearance::theme(options.palette.as_deref());
     let loaded = wake.clone();
     let wallpaper_rx = appearance::load(options.wallpaper.clone(), move || loaded.ping());
     let now = Instant::now();
@@ -145,9 +156,12 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
         owner: None,
         surfaces: vec![],
         keyboards: vec![],
+        pointers: vec![],
         keyboard: None,
         renderer: bead_render::renderer(RendererKind::Cpu)?,
         palette,
+        light,
+        faces: crate::view::faces(),
         package,
         secret: SecretBuffer::new(1024)?,
         attempt: None,
@@ -167,6 +181,10 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
         last_tick: now,
         moving: false,
         last_clock: clock_minute(),
+        awake: None,
+        seed_at: now,
+        wrong: None,
+        motion: [0., 1., 0.],
         power_caps: crate::power::capabilities(wake.clone()),
         can_power: (false, false),
         power_result: None,
@@ -255,6 +273,8 @@ impl App {
         }
     }
     fn cancel(&mut self) {
+        self.awake = None;
+        self.wrong = None;
         self.secret.clear();
         self.attempt = None;
         self.retry = Instant::now() + Duration::from_millis(250);
@@ -267,17 +287,22 @@ impl App {
         self.dirty();
     }
     fn failure(&mut self) {
+        // The knots are only a count of what was typed; the secret itself goes now.
+        self.wrong = Some((Instant::now(), self.secret.char_count()));
         self.secret.clear();
         self.attempt = None;
         self.retry = Instant::now() + Duration::from_secs(1);
         self.prompt = "Password".into();
-        self.status = "Authentication failed. Try again.".into();
         self.dirty();
     }
     fn key(&mut self, key: Key) {
         if !self.locked {
             return;
         }
+        // Any key moves rest to typing and sharpens the wallpaper.
+        let now = Instant::now();
+        self.awake.get_or_insert(now);
+        self.last_input = now;
         match key {
             Key::Escape => {
                 self.cancel();
@@ -307,10 +332,15 @@ impl App {
                     k.switch_layout();
                 }
             }
-            Key::Backspace
+            Key::Backspace | Key::Clear
                 if self.focus == 0 && self.attempt.as_ref().is_none_or(|a| a.waiting) =>
             {
-                self.secret.backspace();
+                if matches!(key, Key::Clear) {
+                    self.secret.clear();
+                } else {
+                    self.secret.backspace();
+                }
+                self.wrong = None;
                 if let Some(k) = &mut self.keyboard {
                     k.reset();
                 }
@@ -319,7 +349,8 @@ impl App {
                 if self.focus == 0 && self.attempt.as_ref().is_none_or(|a| a.waiting) =>
             {
                 self.secret.push_codepoint(codepoint);
-                self.last_input = Instant::now();
+                self.seed_at = now;
+                self.wrong = None;
             }
             Key::Enter if self.focus == 0 => {
                 if let Some(attempt) = &mut self.attempt {
@@ -389,8 +420,10 @@ impl App {
             if let Some(wallpaper) = &self.wallpaper {
                 for output in &mut self.surfaces {
                     if output.size.0 > 0 {
-                        output.backdrop =
-                            Some(Backdrop::new(wallpaper, output.size.0, output.size.1));
+                        output.backdrop = Some(
+                            Backdrop::new(wallpaper, output.size.0, output.size.1)
+                                .veiled(self.light),
+                        );
                     }
                 }
             }
@@ -430,6 +463,22 @@ impl App {
         let minute = clock_minute();
         if self.last_clock != minute {
             self.last_clock = minute;
+            self.dirty();
+        }
+        if self.wrong.is_some_and(|(at, _)| now >= at + WRONG) {
+            self.wrong = None;
+            self.dirty();
+        }
+        let field = field_motion(
+            now,
+            self.awake,
+            self.seed_at,
+            self.wrong.map(|(at, _)| at),
+            self.options.reduced_motion,
+        );
+        let animating = field != self.motion;
+        self.motion = field;
+        if animating {
             self.dirty();
         }
         let healthy = self.healthy();
@@ -497,6 +546,7 @@ impl App {
         // A surface still dirty without a pending frame failed to allocate: retry each frame.
         self.moving = reveal != self.reveal
             || old != self.sharp
+            || animating
             || self
                 .surfaces
                 .iter()
@@ -507,6 +557,7 @@ impl App {
             [
                 (target == 1.).then_some(typing_idle),
                 self.attempt.as_ref().map(Attempt::deadline),
+                self.wrong.map(|(at, _)| at + WRONG),
             ],
         )
     }
@@ -542,8 +593,15 @@ impl App {
             .active
             .as_ref()
             .map_or(index == 0, |s| s == output.lock.wl_surface());
-        let (hour, minute, period, date) = clock();
+        let (hour, minute, period, date) = clock_at(unix_time(), c"%A %-d %B");
         let count = self.secret.char_count();
+        let wrong = self.wrong.is_some();
+        // The two-step power confirm text takes the label slot.
+        let (prompt, status) = if self.confirm.is_some() {
+            (self.status.clone(), String::new())
+        } else {
+            (self.prompt.clone(), self.status.clone())
+        };
         let caps = self.keyboard.as_ref().is_some_and(Keyboard::caps);
         let layout = self
             .keyboard
@@ -555,9 +613,21 @@ impl App {
             ("minute".into(), Value::Text(minute)),
             ("period".into(), Value::Text(period)),
             ("date".into(), Value::Text(date)),
-            ("bullets".into(), Value::Number(count as f64)),
-            ("prompt".into(), Value::Text(self.prompt.clone())),
-            ("status".into(), Value::Text(self.status.clone())),
+            (
+                "bullets".into(),
+                Value::Number(self.wrong.map_or(count, |w| w.1) as f64),
+            ),
+            ("prompt".into(), Value::Text(prompt)),
+            ("status".into(), Value::Text(status)),
+            ("light".into(), Value::Bool(self.light)),
+            ("awake".into(), Value::Bool(self.awake.is_some())),
+            ("wrong".into(), Value::Bool(wrong)),
+            ("grow".into(), Value::Number(f64::from(self.motion[0]))),
+            ("seed".into(), Value::Number(f64::from(self.motion[1]))),
+            ("shake".into(), Value::Number(f64::from(self.motion[2]))),
+            ("family".into(), Value::Text(self.faces.0.clone())),
+            ("display".into(), Value::Text(self.faces.1.clone())),
+            ("display_weight".into(), Value::Number(self.faces.2)),
             ("caps".into(), Value::Bool(caps)),
             ("layout".into(), Value::Text(layout.clone())),
             (
@@ -566,18 +636,20 @@ impl App {
             ),
             ("focus".into(), Value::Number(f64::from(self.focus))),
             ("active".into(), Value::Bool(active)),
-            ("scale".into(), Value::Number(f64::from(self.options.scale))),
             ("can_restart".into(), Value::Bool(self.can_power.0)),
             ("can_power".into(), Value::Bool(self.can_power.1)),
         ]);
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-                let scene = output
-                    .view
-                    .as_mut()
-                    .ok_or("view unavailable")?
-                    .render(width, height, model)?;
-                crate::view::rasterize(&mut *self.renderer, &scene, width, height)
+                // The view is laid out in logical px; the raster is scaled to the output.
+                let scale = self.options.scale;
+                let logical = |px: u32| (px as f32 / scale).round() as u32;
+                let scene = output.view.as_mut().ok_or("view unavailable")?.render(
+                    logical(width),
+                    logical(height),
+                    model,
+                )?;
+                crate::view::rasterize(&mut *self.renderer, &scene, width, height, scale)
             },
         ))
         .unwrap_or_else(|_| Err("view rendering failed".into()));
@@ -598,7 +670,11 @@ impl App {
                     username: None,
                     caps,
                     layout,
-                    status: self.status.clone(),
+                    status: if wrong {
+                        "Wrong password. Try again.".into()
+                    } else {
+                        self.status.clone()
+                    },
                     session: String::new(),
                 },
             );
@@ -645,6 +721,56 @@ fn submit_starts_attempt(secret_len: usize, healthy: bool, backoff_over: bool) -
 
 /// The loop's period while something animates.
 pub const FRAME: Duration = Duration::from_millis(16);
+
+/// Field grow, newest seed, shake, and how long the wrong-password message stays.
+const GROW: Duration = Duration::from_millis(300);
+const SEED: Duration = Duration::from_millis(160);
+const SHAKE: Duration = Duration::from_millis(300);
+const WRONG: Duration = Duration::from_secs(2);
+
+/// CSS `cubic-bezier(x1, y1, x2, y2)` at progress `p`.
+fn bezier(p: f32, [x1, y1, x2, y2]: [f32; 4]) -> f32 {
+    let at = |a: f32, b: f32, t: f32| {
+        3. * a * (1. - t).powi(2) * t + 3. * b * (1. - t) * t * t + t.powi(3)
+    };
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..16 {
+        let mid = (lo + hi) / 2.;
+        if at(x1, x2, mid) < p {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    at(y1, y2, (lo + hi) / 2.)
+}
+
+/// The field's (grow, newest seed scale, shake in logical px) at `now`. All settle at
+/// (1, 1, 0), at once under reduced motion; the loop draws frames only while this changes.
+fn field_motion(
+    now: Instant,
+    awake: Option<Instant>,
+    seed_at: Instant,
+    wrong: Option<Instant>,
+    reduced: bool,
+) -> [f32; 3] {
+    if reduced {
+        return [1., 1., 0.];
+    }
+    let phase = |from: Instant, span: Duration| {
+        (now.saturating_duration_since(from).as_secs_f32() / span.as_secs_f32()).min(1.)
+    };
+    let grow = awake.map_or(0., |at| bezier(phase(at, GROW), [0.2, 0.9, 0.25, 1.]));
+    let seed = 0.2 + 0.8 * bezier(phase(seed_at, SEED), [0.3, 1.4, 0.5, 1.]);
+    // The design's keyframes (-7, 6, -4, 2 px on its 1440 board), as logical px.
+    let swing = [0., -9.33, 8., -5.33, 2.67, 0.];
+    let shake = wrong.map_or(0., |at| {
+        let at = phase(at, SHAKE) * 5.;
+        let i = (at as usize).min(4);
+        swing[i] + (swing[i + 1] - swing[i]) * (at - i as f32)
+    });
+    [grow, seed, shake]
+}
 
 /// How long the loop may sleep after a tick: a frame while something moves, else until the
 /// earliest deadline, else until an event (the clock minute is its own timer). A deadline is
@@ -710,23 +836,25 @@ fn unix_time() -> libc::time_t {
 pub fn clock_minute() -> libc::time_t {
     unix_time() / 60
 }
+/// The greeter's clock, its date in the uppercase `Weekday · 17 Nov` form.
 pub fn clock() -> (String, String, String, String) {
-    clock_at(unix_time())
+    clock_at(unix_time(), c"%A · %d %b")
 }
-fn clock_at(time: libc::time_t) -> (String, String, String, String) {
+/// Hour, minute, period and the date in `date_format`; unlike the date the period is uppercased.
+fn clock_at(time: libc::time_t, date_format: &std::ffi::CStr) -> (String, String, String, String) {
     let mut local: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&time, &mut local) };
     let format = |f: &std::ffi::CStr| {
         let mut bytes = [0u8; 96];
         let n =
             unsafe { libc::strftime(bytes.as_mut_ptr().cast(), bytes.len(), f.as_ptr(), &local) };
-        String::from_utf8_lossy(&bytes[..n]).to_uppercase()
+        String::from_utf8_lossy(&bytes[..n]).into_owned()
     };
     (
         format(c"%I"),
         format(c"%M"),
-        format(c"%p"),
-        format(c"%A · %d %b"),
+        format(c"%p").to_uppercase(),
+        format(date_format),
     )
 }
 
@@ -766,7 +894,7 @@ impl SessionLockHandler for App {
             output.backdrop = self
                 .wallpaper
                 .as_ref()
-                .map(|wallpaper| Backdrop::new(wallpaper, w, h));
+                .map(|wallpaper| Backdrop::new(wallpaper, w, h).veiled(self.light));
             let _ = self.paint(index, qh);
         }
     }
@@ -871,6 +999,9 @@ impl SeatHandler for App {
         if capability == Capability::Keyboard {
             let keyboard = seat.get_keyboard(qh, NativeKeyboard);
             self.keyboards.push((seat, keyboard));
+        } else if capability == Capability::Pointer {
+            let pointer = seat.get_pointer(qh, NativePointer);
+            self.pointers.push((seat, pointer));
         }
     }
     fn remove_capability(
@@ -891,9 +1022,19 @@ impl SeatHandler for App {
                 }
             });
             self.keyboard = None;
+        } else if capability == Capability::Pointer {
+            self.pointers.retain(|(s, p)| {
+                if *s == seat {
+                    p.release();
+                    false
+                } else {
+                    true
+                }
+            });
         }
     }
     fn remove_seat(&mut self, conn: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.remove_capability(conn, qh, seat.clone(), Capability::Pointer);
         self.remove_capability(conn, qh, seat, Capability::Keyboard);
     }
 }
@@ -958,14 +1099,33 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> 
         }
     }
 }
+/// The field follows the pointer to the output it enters. Only a keyboard focus change
+/// clears the secret, so what was typed stays.
+impl smithay_client_toolkit::dispatch2::Dispatch2<wl_pointer::WlPointer, App> for NativePointer {
+    fn event(
+        &self,
+        app: &mut App,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        if let wl_pointer::Event::Enter { surface, .. } = event
+            && app.active.as_ref() != Some(&surface)
+        {
+            app.active = Some(surface);
+            app.dirty();
+        }
+    }
+}
 smithay_client_toolkit::delegate_registry!(App);
 smithay_client_toolkit::delegate_dispatch2!(App);
 
 #[cfg(test)]
 mod tests {
     use super::{
-        FRAME, arm_minute, clock_at, clock_minute, minute_timer, next_wakeup,
-        submit_starts_attempt, wake_source,
+        FRAME, GROW, SEED, SHAKE, WRONG, arm_minute, bezier, clock_at, clock_minute, field_motion,
+        minute_timer, next_wakeup, submit_starts_attempt, wake_source,
     };
     use smithay_client_toolkit::reexports::calloop::EventLoop;
     use std::{
@@ -1042,7 +1202,11 @@ mod tests {
         // Regression: the lock and greeter repainted the full screen every second for an HH:MM clock.
         let start = 1_790_000_000 / 60 * 60;
         for time in (start..start + 3 * 3600).step_by(7) {
-            assert_eq!(clock_at(time), clock_at(time / 60 * 60), "{time}");
+            assert_eq!(
+                clock_at(time, c"%A %-d %B"),
+                clock_at(time / 60 * 60, c"%A %-d %B"),
+                "{time}"
+            );
         }
     }
 
@@ -1054,5 +1218,35 @@ mod tests {
         assert!(!submit_starts_attempt(8, false, true));
         assert!(!submit_starts_attempt(8, true, false));
         assert!(submit_starts_attempt(1, true, true));
+    }
+
+    #[test]
+    fn field_animations_run_then_settle_and_the_message_deadline_wakes_the_loop() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        assert!(bezier(0., [0.2, 0.9, 0.25, 1.]) < 0.001);
+        assert!((bezier(1., [0.2, 0.9, 0.25, 1.]) - 1.).abs() < 0.001);
+        assert!(bezier(0.5, [0.3, 1.4, 0.5, 1.]) > 1., "the seed overshoots");
+        // Rest: the field is not grown; a key starts the grow, which ends after 300 ms.
+        let at =
+            |t: Duration, awake, wrong| field_motion(now + t, awake, now - ms(9000), wrong, false);
+        assert_eq!(at(ms(50), None, None)[0], 0.);
+        let mid = at(ms(50), Some(now), None)[0];
+        assert!(0. < mid && mid < 1.);
+        assert_eq!(at(GROW, Some(now), None), [1., 1., 0.]);
+        // A new seed starts at .2 and settles; the shake is off at both ends and moves between.
+        let seed = |t| field_motion(now + t, None, now, None, false)[1];
+        assert!((seed(ms(0)) - 0.2).abs() < 0.001 && seed(SEED) == 1.);
+        let shake = |t| field_motion(now + t, None, now - ms(9000), Some(now), false)[2];
+        assert_eq!((shake(ms(0)), shake(SHAKE)), (0., 0.));
+        assert!(shake(ms(60)) < -9. && shake(ms(120)) > 7.);
+        // Reduced motion: everything settled at once.
+        assert_eq!(
+            field_motion(now, Some(now), now, Some(now), true),
+            [1., 1., 0.]
+        );
+        // The 2 s message ends the sleep exactly then, and counts nothing once cleared.
+        assert_eq!(next_wakeup(now, false, [Some(now + WRONG)]), Some(WRONG));
+        assert_eq!(next_wakeup(now, false, [None]), None);
     }
 }
