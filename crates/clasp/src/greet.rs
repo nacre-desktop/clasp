@@ -15,7 +15,10 @@ use bead_render::{Renderer, RendererKind};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     output::{OutputHandler, OutputState},
-    reexports::{calloop::EventLoop, calloop_wayland_source::WaylandSource},
+    reexports::{
+        calloop::{EventLoop, ping::Ping},
+        calloop_wayland_source::WaylandSource,
+    },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{Capability, SeatHandler, SeatState},
@@ -67,6 +70,7 @@ fn connection_lost(client: &Client, result: &io::Result<Outcome>) -> bool {
     client.poisoned() || matches!(result, Ok(Outcome::Cancelled(false)))
 }
 const RESTART_DELAY: Duration = Duration::from_secs(2);
+const AUTH_TIMEOUT: Duration = Duration::from_secs(120);
 // Echo-on answers (user names, OTPs) are mirrored for display only. The cap plus one 4-byte char
 // fits the preallocation, so typing never reallocates and leaves no unwiped copy behind.
 const VISIBLE_MAX: usize = 508;
@@ -151,6 +155,7 @@ struct App {
     confirm: Option<u32>,
     last_clock: libc::time_t,
     a11y: Option<A11y>,
+    wake: Ping,
 }
 fn connect() -> io::Result<Client> {
     let path =
@@ -187,6 +192,8 @@ pub fn run(accessibility: bool) -> Result<(), Box<dyn std::error::Error>> {
     let (globals, queue) = registry_queue_init(&conn)?;
     let qh = queue.handle();
     let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
+    let wake = crate::lock::wake_source(&event_loop.handle())?;
+    let minute = crate::lock::minute_timer(&event_loop.handle())?;
     let compositor = CompositorState::bind(&globals, &qh)?;
     let shell = XdgShell::bind(&globals, &qh)?;
     let window = shell.create_window(compositor.create_surface(&qh), WindowDecorations::None, &qh);
@@ -242,17 +249,20 @@ pub fn run(accessibility: bool) -> Result<(), Box<dyn std::error::Error>> {
         retrying: false,
         restart_at: None,
         auth_started: None,
-        power_caps: crate::power::capabilities(),
+        power_caps: crate::power::capabilities(wake.clone()),
         can_power: (false, false),
         power_result: None,
         confirm: None,
         last_clock: crate::lock::clock_minute(),
-        a11y: a11y::enabled(accessibility).then(A11y::new),
+        a11y: a11y::enabled(accessibility).then(|| A11y::new(wake.clone())),
+        wake,
     };
     WaylandSource::new(conn.clone(), queue).insert(event_loop.handle())?;
+    let mut timeout = None;
     while !app.exit {
-        event_loop.dispatch(Duration::from_millis(16), &mut app)?;
-        app.tick(&qh)?;
+        crate::lock::arm_minute(&minute, app.last_clock);
+        event_loop.dispatch(timeout, &mut app)?;
+        timeout = app.tick(&qh)?;
         conn.flush()?;
     }
     app.input.clear();
@@ -302,9 +312,11 @@ impl App {
         if let Some(mut client) = self.client.take() {
             let (tx, rx) = mpsc::channel();
             self.pending = Some(rx);
+            let wake = self.wake.clone();
             std::thread::spawn(move || {
                 let result = op(&mut client);
                 let _ = tx.send((client, result));
+                wake.ping();
             });
         }
     }
@@ -326,9 +338,11 @@ impl App {
             let (tx, rx) = mpsc::channel();
             self.remote_cancel = Some(rx);
             self.cancelling = true;
+            let wake = self.wake.clone();
             std::thread::spawn(move || {
                 let result = connect().and_then(|mut c| c.cancel_remote());
                 let _ = tx.send(result);
+                wake.ping();
             });
         } else if !self.cancelling {
             self.request(|c| Ok(Outcome::Cancelled(c.cancel().is_ok())));
@@ -419,7 +433,8 @@ impl App {
             Key::Enter if self.focus == 2 || self.focus == 3 => {
                 self.input.clear();
                 if self.confirm == Some(self.focus) {
-                    self.power_result = Some(crate::power::request(self.focus == 2));
+                    self.power_result =
+                        Some(crate::power::request(self.focus == 2, self.wake.clone()));
                     self.confirm = None;
                 } else {
                     self.confirm = Some(self.focus);
@@ -497,7 +512,11 @@ impl App {
         }
         self.dirty = true;
     }
-    fn tick(&mut self, qh: &QueueHandle<Self>) -> Result<(), Box<dyn std::error::Error>> {
+    /// Returns how long the loop may sleep before the next tick.
+    fn tick(
+        &mut self,
+        qh: &QueueHandle<Self>,
+    ) -> Result<Option<Duration>, Box<dyn std::error::Error>> {
         if self.restart_at.is_some_and(|t| Instant::now() >= t) {
             return Err("greetd connection lost".into());
         }
@@ -505,7 +524,7 @@ impl App {
         if !self.launching
             && self
                 .auth_started
-                .is_some_and(|t| t.elapsed() > Duration::from_secs(120))
+                .is_some_and(|t| t.elapsed() > AUTH_TIMEOUT)
         {
             self.cancel();
             self.status = "Login timed out. Try again.".into();
@@ -629,7 +648,18 @@ impl App {
         if self.dirty && !self.pending_frame && self.size.0 > 0 {
             self.paint(qh)?;
         }
-        Ok(())
+        // Replies wake the loop; only these timers are left.
+        Ok(crate::lock::next_wakeup(
+            Instant::now(),
+            false,
+            [
+                self.restart_at,
+                self.auth_started
+                    .filter(|_| !self.launching)
+                    .map(|t| t + AUTH_TIMEOUT),
+                (self.retry_user.is_some() && !self.busy()).then_some(self.retry),
+            ],
+        ))
     }
     fn paint(&mut self, qh: &QueueHandle<Self>) -> Result<(), Box<dyn std::error::Error>> {
         let (w, h) = self.size;

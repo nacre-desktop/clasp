@@ -3,6 +3,7 @@
 //! character count; secret bytes, bullets and key events never enter it.
 use accesskit::{Action, ActionRequest, Live, Node, NodeId, Role, TreeUpdate};
 use bead_ui::accessibility::id;
+use smithay_client_toolkit::reexports::calloop::ping::Ping;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -45,11 +46,12 @@ impl accesskit::ActivationHandler for Activation {
         self.0.lock().ok()?.clone()
     }
 }
-struct Actions(mpsc::Sender<(u64, bool)>);
+struct Actions(mpsc::Sender<(u64, bool)>, Ping);
 impl accesskit::ActionHandler for Actions {
     fn do_action(&mut self, request: ActionRequest) {
         if let Some(click) = accepted(&request) {
             let _ = self.0.send((request.target_node.0, click));
+            self.1.ping();
         }
     }
 }
@@ -93,13 +95,13 @@ fn key(path: &str) -> &str {
 }
 
 impl A11y {
-    pub fn new() -> Self {
+    pub fn new(wake: Ping) -> Self {
         let initial = Arc::new(Mutex::new(None));
         let active = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let mut adapter = accesskit_unix::Adapter::new(
             Activation(initial.clone(), active.clone()),
-            Actions(tx),
+            Actions(tx, wake),
             Deactivation(active.clone()),
         );
         adapter.update_window_focus_state(true);

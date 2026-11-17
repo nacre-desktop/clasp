@@ -407,7 +407,11 @@ fn wallpaper(image: image::DynamicImage) -> Wallpaper {
     }
 }
 
-pub fn load(path: Option<std::path::PathBuf>) -> Receiver<Option<Wallpaper>> {
+/// `wake` runs after the send; a callback, as the fuzz crate builds this file without calloop.
+pub fn load(
+    path: Option<std::path::PathBuf>,
+    wake: impl FnOnce() + Send + 'static,
+) -> Receiver<Option<Wallpaper>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let result = (|| -> Result<Wallpaper, Box<dyn std::error::Error>> {
@@ -429,6 +433,7 @@ pub fn load(path: Option<std::path::PathBuf>) -> Receiver<Option<Wallpaper>> {
         })()
         .ok();
         let _ = tx.send(result);
+        wake();
     });
     rx
 }

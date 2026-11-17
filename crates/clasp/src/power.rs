@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Fixed logind methods; polkit policy remains owned by the system.
+use smithay_client_toolkit::reexports::calloop::ping::Ping;
 use std::{
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver},
@@ -23,15 +24,16 @@ fn call(method: &str, args: &[&str]) -> bool {
     output
         .is_ok_and(|out| out.status.success() && (!args.is_empty() || out.stdout == b"s \"yes\"\n"))
 }
-pub fn capabilities() -> Receiver<(bool, bool)> {
+pub fn capabilities(wake: Ping) -> Receiver<(bool, bool)> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send((call("CanReboot", &[]), call("CanPowerOff", &[])));
+        wake.ping();
     });
     rx
 }
 /// Sends the status line to show once logind answers.
-pub fn request(restart: bool) -> Receiver<&'static str> {
+pub fn request(restart: bool, wake: Ping) -> Receiver<&'static str> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let requested = call(if restart { "Reboot" } else { "PowerOff" }, &["b", "false"]);
@@ -40,6 +42,7 @@ pub fn request(restart: bool) -> Receiver<&'static str> {
         } else {
             "Power action denied"
         });
+        wake.ping();
     });
     rx
 }

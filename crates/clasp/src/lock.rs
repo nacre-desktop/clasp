@@ -14,7 +14,14 @@ use bead_render::{Renderer, RendererKind};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     output::{OutputHandler, OutputState},
-    reexports::{calloop::EventLoop, calloop_wayland_source::WaylandSource},
+    reexports::{
+        calloop::{
+            EventLoop, Interest, LoopHandle, Mode, PostAction,
+            generic::Generic,
+            ping::{Ping, make_ping},
+        },
+        calloop_wayland_source::WaylandSource,
+    },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{Capability, SeatHandler, SeatState},
@@ -27,6 +34,7 @@ use smithay_client_toolkit::{
 use std::{
     collections::BTreeMap,
     io::Write,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::PathBuf,
     sync::mpsc::Receiver,
     time::{Duration, Instant},
@@ -87,6 +95,8 @@ struct App {
     last_input: Instant,
     sharp: f32,
     last_tick: Instant,
+    /// The last tick moved an animation, so the next one advances by real time.
+    moving: bool,
     last_clock: libc::time_t,
     power_caps: Receiver<(bool, bool)>,
     can_power: (bool, bool),
@@ -94,6 +104,7 @@ struct App {
     confirm: Option<u32>,
     reveal: f32,
     a11y: Option<A11y>,
+    wake: Ping,
 }
 
 pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
@@ -113,13 +124,17 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let (globals, queue) = registry_queue_init(&conn)?;
     let qh = queue.handle();
     let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
+    let wake = wake_source(&event_loop.handle())?;
+    let minute = minute_timer(&event_loop.handle())?;
+    rendezvous.wake_on_connect(&event_loop.handle())?;
     let shm = Shm::bind(&globals, &qh)?;
     let palette = appearance::palette(options.palette.as_deref());
-    let wallpaper_rx = appearance::load(options.wallpaper.clone());
+    let loaded = wake.clone();
+    let wallpaper_rx = appearance::load(options.wallpaper.clone(), move || loaded.ping());
     let now = Instant::now();
     // Lock acquisition and unlock never wait on the accessibility thread.
     let package = crate::view::package(&crate::ui_root(), false).ok();
-    let a11y = a11y::enabled(options.accessibility).then(A11y::new);
+    let a11y = a11y::enabled(options.accessibility).then(|| A11y::new(wake.clone()));
     let mut app = App {
         compositor: CompositorState::bind(&globals, &qh)?,
         outputs: OutputState::new(&globals, &qh),
@@ -150,23 +165,27 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
         last_input: now - Duration::from_secs(10),
         sharp: 0.,
         last_tick: now,
+        moving: false,
         last_clock: clock_minute(),
-        power_caps: crate::power::capabilities(),
+        power_caps: crate::power::capabilities(wake.clone()),
         can_power: (false, false),
         power_result: None,
         confirm: None,
         reveal: 0.,
         a11y,
+        wake,
     };
     app.owner = Some(SessionLockState::new(&globals, &qh).lock(&qh)?);
     for output in app.outputs.outputs() {
         app.add_output(output, &qh)?;
     }
     WaylandSource::new(conn.clone(), queue).insert(event_loop.handle())?;
+    let mut timeout = None;
     while !app.exit {
-        event_loop.dispatch(Duration::from_millis(16), &mut app)?;
+        arm_minute(&minute, app.last_clock);
+        event_loop.dispatch(timeout, &mut app)?;
         if !app.exit {
-            app.tick(&qh);
+            timeout = app.tick(&qh);
             if app.exit {
                 rendezvous.stop();
             } else {
@@ -315,7 +334,7 @@ impl App {
                     self.healthy(),
                     Instant::now() >= self.retry,
                 ) {
-                    match Attempt::start() {
+                    match Attempt::start(self.wake.clone()) {
                         Ok(mut attempt) => {
                             attempt.prefilled = true;
                             self.attempt = Some(attempt);
@@ -334,7 +353,8 @@ impl App {
                 self.secret.clear();
                 if (self.focus == 2 && self.can_power.0) || (self.focus == 3 && self.can_power.1) {
                     if self.confirm == Some(self.focus) {
-                        self.power_result = Some(crate::power::request(self.focus == 2));
+                        self.power_result =
+                            Some(crate::power::request(self.focus == 2, self.wake.clone()));
                         self.confirm = None;
                         self.status = "Requesting power action…".into();
                     } else {
@@ -352,7 +372,8 @@ impl App {
         }
         self.dirty();
     }
-    fn tick(&mut self, qh: &QueueHandle<Self>) {
+    /// Returns how long the loop may sleep before the next tick.
+    fn tick(&mut self, qh: &QueueHandle<Self>) -> Option<Duration> {
         self.a11y_actions();
         if let Ok(caps) = self.power_caps.try_recv() {
             self.can_power = caps;
@@ -376,7 +397,11 @@ impl App {
             self.dirty();
         }
         let now = Instant::now();
-        let delta = now.duration_since(self.last_tick).as_secs_f32();
+        let mut delta = now.duration_since(self.last_tick).as_secs_f32();
+        if !self.moving {
+            // After an idle sleep an animation starts with one frame, not the whole sleep.
+            delta = delta.min(FRAME.as_secs_f32());
+        }
         self.last_tick = now;
         let duration = appearance::motion_token("transitionSeconds");
         let reveal = self.reveal;
@@ -390,10 +415,9 @@ impl App {
         if reveal != self.reveal {
             self.dirty();
         }
-        let target = if !self.options.reduced_motion
-            && self.last_input.elapsed().as_secs_f32()
-                < appearance::motion_token("typingIdleSeconds")
-        {
+        let typing_idle = self.last_input
+            + Duration::from_secs_f32(appearance::motion_token("typingIdleSeconds"));
+        let target = if !self.options.reduced_motion && now < typing_idle {
             1.
         } else {
             0.
@@ -470,6 +494,21 @@ impl App {
                 self.status = "Display error. Authentication cancelled.".into();
             }
         }
+        // A surface still dirty without a pending frame failed to allocate: retry each frame.
+        self.moving = reveal != self.reveal
+            || old != self.sharp
+            || self
+                .surfaces
+                .iter()
+                .any(|s| s.dirty && !s.pending_frame && s.size.0 > 0);
+        next_wakeup(
+            Instant::now(),
+            self.moving,
+            [
+                (target == 1.).then_some(typing_idle),
+                self.attempt.as_ref().map(Attempt::deadline),
+            ],
+        )
     }
     /// Screen-reader Focus/Click requests take the keyboard path; Click never
     /// reaches the password pearl, so no request can submit a secret.
@@ -604,12 +643,75 @@ fn submit_starts_attempt(secret_len: usize, healthy: bool, backoff_over: bool) -
     secret_len > 0 && healthy && backoff_over
 }
 
+/// The loop's period while something animates.
+pub const FRAME: Duration = Duration::from_millis(16);
+
+/// How long the loop may sleep after a tick: a frame while something moves, else until the
+/// earliest deadline, else until an event (the clock minute is its own timer). A deadline is
+/// passed only while the tick that consumes it is pending, so a due one wakes at once.
+pub fn next_wakeup(
+    now: Instant,
+    moving: bool,
+    deadlines: impl IntoIterator<Item = Option<Instant>>,
+) -> Option<Duration> {
+    deadlines
+        .into_iter()
+        .chain([moving.then(|| now + FRAME)])
+        .flatten()
+        .min()
+        .map(|at| at.saturating_duration_since(now))
+}
+
+/// Ends an idle dispatch for thread messages: each sender pings after it sends.
+pub fn wake_source<D>(handle: &LoopHandle<'_, D>) -> Result<Ping, Box<dyn std::error::Error>> {
+    let (ping, source) = make_ping()?;
+    handle.insert_source(source, |_, _, _| ())?;
+    Ok(ping)
+}
+
+/// The clock minute as a CLOCK_REALTIME timer. A dispatch timeout counts monotonic time, which
+/// stops in suspend, so the clock would show the time before suspend after resume.
+pub fn minute_timer<D>(handle: &LoopHandle<'_, D>) -> Result<OwnedFd, Box<dyn std::error::Error>> {
+    let fd = unsafe {
+        libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC)
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let timer = unsafe { OwnedFd::from_raw_fd(fd) };
+    // Firing only ends the dispatch; arm_minute before the next one clears it.
+    let source = Generic::new(timer.try_clone()?, Interest::READ, Mode::Level);
+    handle.insert_source(source, |_, _, _| Ok(PostAction::Continue))?;
+    Ok(timer)
+}
+
+/// Due when the minute after `minute` (the one on screen) starts, after resume, or when the
+/// clock is set.
+pub fn arm_minute(timer: &OwnedFd, minute: libc::time_t) {
+    let mut at: libc::itimerspec = unsafe { std::mem::zeroed() };
+    at.it_value.tv_sec = (minute + 1) * 60;
+    unsafe {
+        libc::timerfd_settime(
+            timer.as_raw_fd(),
+            libc::TFD_TIMER_ABSTIME | libc::TFD_TIMER_CANCEL_ON_SET,
+            &at,
+            std::ptr::null_mut(),
+        )
+    };
+}
+
+/// CLOCK_REALTIME as the minute timer counts it; time(2) can lag it by a tick.
+fn unix_time() -> libc::time_t {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as libc::time_t)
+}
 /// The clock text changes only when this does: UTC offsets are whole minutes.
 pub fn clock_minute() -> libc::time_t {
-    unsafe { libc::time(std::ptr::null_mut()) / 60 }
+    unix_time() / 60
 }
 pub fn clock() -> (String, String, String, String) {
-    clock_at(unsafe { libc::time(std::ptr::null_mut()) })
+    clock_at(unix_time())
 }
 fn clock_at(time: libc::time_t) -> (String, String, String, String) {
     let mut local: libc::tm = unsafe { std::mem::zeroed() };
@@ -861,7 +963,79 @@ smithay_client_toolkit::delegate_dispatch2!(App);
 
 #[cfg(test)]
 mod tests {
-    use super::{clock_at, submit_starts_attempt};
+    use super::{
+        FRAME, arm_minute, clock_at, clock_minute, minute_timer, next_wakeup,
+        submit_starts_attempt, wake_source,
+    };
+    use smithay_client_toolkit::reexports::calloop::EventLoop;
+    use std::{
+        os::fd::AsRawFd,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn idle_loop_sleeps_until_the_earliest_deadline() {
+        // Regression: the lock and greeter woke every 16 ms with nothing to do.
+        let now = Instant::now();
+        let s = Duration::from_secs;
+        assert_eq!(next_wakeup(now, false, [None, None]), None);
+        assert_eq!(
+            next_wakeup(now, true, [Some(now + s(3)), None]),
+            Some(FRAME)
+        );
+        // Typing-idle end (blur returns), backoff retry, auth timeout: the earliest.
+        let deadlines = [Some(now + s(120)), Some(now + s(3)), Some(now + s(1))];
+        assert_eq!(next_wakeup(now, false, deadlines), Some(s(1)));
+        let soon = Duration::from_millis(5);
+        assert_eq!(next_wakeup(now, true, [Some(now + soon)]), Some(soon));
+        // A due deadline wakes at once rather than being skipped.
+        assert_eq!(
+            next_wakeup(now, false, [Some(now - s(1))]),
+            Some(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn minute_timer_wakes_an_idle_loop_at_the_next_minute_only() {
+        let mut event_loop: EventLoop<()> = EventLoop::try_new().unwrap();
+        let timer = minute_timer(&event_loop.handle()).unwrap();
+        let minute = clock_minute();
+        arm_minute(&timer, minute);
+        let mut left: libc::itimerspec = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe { libc::timerfd_gettime(timer.as_raw_fd(), &mut left) },
+            0
+        );
+        assert!(left.it_value.tv_sec < 60 && left.it_interval.tv_sec == 0);
+        // Due: the minute on screen is over.
+        arm_minute(&timer, minute - 1);
+        let start = Instant::now();
+        event_loop
+            .dispatch(Duration::from_secs(10), &mut ())
+            .unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        // Re-arming clears the level-triggered source: no busy loop between minutes.
+        let minute = clock_minute();
+        arm_minute(&timer, minute);
+        let start = Instant::now();
+        event_loop
+            .dispatch(Duration::from_millis(100), &mut ())
+            .unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(90) || clock_minute() != minute);
+    }
+
+    #[test]
+    fn thread_message_wakes_an_idle_loop() {
+        let mut event_loop: EventLoop<()> = EventLoop::try_new().unwrap();
+        let wake = wake_source(&event_loop.handle()).unwrap();
+        let wallpaper = crate::appearance::load(None, move || wake.ping());
+        let start = Instant::now();
+        event_loop
+            .dispatch(Duration::from_secs(10), &mut ())
+            .unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(matches!(wallpaper.try_recv(), Ok(None)));
+    }
 
     #[test]
     fn clock_text_changes_only_with_the_minute() {

@@ -4,6 +4,7 @@ use crate::{
     pam::{self, PromptStyle, WorkerEvent},
     secret::SecretBuffer,
 };
+use smithay_client_toolkit::reexports::calloop::ping::Ping;
 use std::{
     io,
     os::{
@@ -28,7 +29,7 @@ pub struct Attempt {
 }
 
 impl Attempt {
-    pub fn start() -> io::Result<Self> {
+    pub fn start(wake: Ping) -> io::Result<Self> {
         let (stream, worker) = UnixStream::pair()?;
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         stream.set_read_timeout(Some(Duration::from_secs(120)))?;
@@ -64,7 +65,9 @@ impl Attempt {
                 loop {
                     let event = pam::read_prompt(&mut read_stream);
                     let finished = matches!(event, Ok(WorkerEvent::Finished(_)) | Err(_));
-                    if sender.send(event).is_err() || finished {
+                    let gone = sender.send(event).is_err();
+                    wake.ping();
+                    if gone || finished {
                         break;
                     }
                 }
@@ -87,8 +90,12 @@ impl Attempt {
             prefilled: false,
         })
     }
+    /// From then on poll() reports a timeout.
+    pub fn deadline(&self) -> Instant {
+        self.started + Duration::from_secs(120)
+    }
     pub fn poll(&mut self) -> Option<io::Result<WorkerEvent>> {
-        if self.started.elapsed() > Duration::from_secs(120) {
+        if Instant::now() >= self.deadline() {
             return Some(Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "authentication timed out",

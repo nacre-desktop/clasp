@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! One owner per Wayland display; the only reply is compositor-confirmed readiness.
+use smithay_client_toolkit::reexports::calloop::{
+    Interest, LoopHandle, Mode, PostAction, generic::Generic,
+};
 use std::{
     cell::Cell,
     fs::{File, OpenOptions},
@@ -102,6 +105,17 @@ impl Rendezvous {
     }
     pub fn is_owner(&self) -> bool {
         self.listener.is_some()
+    }
+    /// A connection ends an idle dispatch; poll() still accepts and answers it.
+    pub fn wake_on_connect<D>(
+        &self,
+        handle: &LoopHandle<'_, D>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(listener) = &self.listener {
+            let source = Generic::new(listener.try_clone()?, Interest::READ, Mode::Level);
+            handle.insert_source(source, |_, _, _| Ok(PostAction::Continue))?;
+        }
+        Ok(())
     }
     pub fn wait_or_retry(self, deadline: Instant) -> io::Result<Self> {
         self.retry_with(deadline, Self::open)
@@ -490,6 +504,38 @@ mod tests {
         std::fs::remove_dir_all(&path).unwrap();
         std::os::unix::fs::symlink(&runtime.0, &path).unwrap();
         assert!(Rendezvous::at(&runtime.0, "wayland-1").is_err());
+    }
+    #[test]
+    fn connection_wakes_an_idle_loop_and_gets_ready_once_locked() {
+        use smithay_client_toolkit::reexports::calloop::EventLoop;
+        let runtime = Runtime::new();
+        let mut owner = runtime.open();
+        let mut event_loop: EventLoop<()> = EventLoop::try_new().unwrap();
+        owner.wake_on_connect(&event_loop.handle()).unwrap();
+        let path = owner.path.clone();
+        let caller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            let mut byte = [0];
+            UnixStream::connect(path)
+                .unwrap()
+                .read_exact(&mut byte)
+                .unwrap();
+            byte
+        });
+        // lock::run's iteration while locked: dispatch, then poll.
+        let start = Instant::now();
+        event_loop
+            .dispatch(Duration::from_secs(10), &mut ())
+            .unwrap();
+        owner.poll(true);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(caller.join().unwrap(), *b"L");
+        // Accepted, so the level-triggered source sleeps again.
+        let start = Instant::now();
+        event_loop
+            .dispatch(Duration::from_millis(100), &mut ())
+            .unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(90));
     }
     #[test]
     fn connections_are_capped_and_only_locked_gets_reply() {
