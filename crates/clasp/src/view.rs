@@ -161,6 +161,8 @@ pub fn blank(width: u32, height: u32) -> Scene {
         layers: Vec::new(),
         prepared: Default::default(),
         font_files: Vec::new(),
+        input_islands: None,
+        key_repeat: None,
         width: width as f32,
         slide: None,
         primitives: Vec::new(),
