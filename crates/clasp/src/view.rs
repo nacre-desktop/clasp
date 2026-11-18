@@ -2,7 +2,9 @@
 
 use crate::appearance::Backdrop;
 use bead_core::Value;
-use bead_render::{Damage, Palette, PixelFormat, Rect, Renderer, Scene, ShmTarget};
+use bead_render::{
+    Damage, Palette, PixelFormat, Rect, Renderer, Scene, ShmTarget, damage::FrameDamage,
+};
 use bead_ui::{Session, UiPackage};
 use std::{
     collections::BTreeMap,
@@ -244,37 +246,103 @@ pub fn rasterize(
     Ok(pixels)
 }
 
-/// Fills an Xrgb8888 `canvas`: background, then the backdrop at (sharpness, reveal),
-/// then the rasterized `overlay` on top.
+/// A lock surface's overlay, kept between frames so Bead repaints only where its scene changed.
+#[derive(Default)]
+pub struct Overlay {
+    /// Premultiplied RGBA at the buffer size.
+    pub pixels: Vec<u8>,
+    tracker: FrameDamage,
+    /// The backdrop's (sharpness, reveal) in the last frame.
+    blend: Option<(f32, f32)>,
+}
+
+impl Overlay {
+    /// Rasterizes `scene` at `scale` where it changed since the last frame, and returns where the
+    /// composed frame changed: all of it on a new size or scale or a moved backdrop `blend`, none
+    /// when nothing did. After an error the caller drops the overlay, so the next frame is full.
+    pub fn update(
+        &mut self,
+        renderer: &mut dyn Renderer,
+        scene: &Scene,
+        (width, height, scale): (u32, u32, f32),
+        blend: Option<(f32, f32)>,
+    ) -> Result<Vec<Damage>, Box<dyn Error>> {
+        renderer.prepare(scene, scale)?;
+        // A new size is new to the tracker too, which then damages all of it.
+        self.pixels.resize(width as usize * height as usize * 4, 0);
+        let frame = renderer.prepared_frame().ok_or("unprepared frame")?;
+        let mut changed =
+            self.tracker
+                .update(&frame, scene.offset, scene.opacity, width, height)?;
+        for &rect in &changed {
+            renderer.render(
+                scene,
+                ShmTarget {
+                    bytes: &mut self.pixels,
+                    width,
+                    height,
+                    scale,
+                    format: PixelFormat::Rgba,
+                },
+                rect,
+            )?;
+        }
+        if self.blend != blend {
+            self.blend = blend;
+            changed = vec![Damage::full(width, height)];
+        }
+        Ok(changed)
+    }
+}
+
+/// Buffer age: every buffer misses this frame's `changed` rects; returns the region buffer `slot`
+/// must repaint to show the frame.
+pub fn age<T>(buffers: &mut [(T, Damage)], slot: usize, changed: &[Damage]) -> Damage {
+    let bound = changed.iter().fold(Damage::full(0, 0), |a, &b| a.union(b));
+    for (_, stale) in buffers.iter_mut() {
+        *stale = stale.union(bound);
+    }
+    std::mem::replace(&mut buffers[slot].1, Damage::full(0, 0))
+}
+
+/// Fills `rect` of an Xrgb8888 `canvas` `width` px wide: background, then the backdrop at
+/// (sharpness, reveal), then the rasterized `overlay` of the same size on top.
 pub fn compose(
     canvas: &mut [u8],
+    width: u32,
+    rect: Damage,
     background: [u8; 4],
     backdrop: Option<(&Backdrop, f32, f32)>,
     overlay: Option<&[u8]>,
 ) {
-    for pixel in canvas.as_chunks_mut::<4>().0 {
-        pixel.copy_from_slice(&background);
-    }
-    if let Some((backdrop, sharp, reveal)) = backdrop {
-        backdrop.paint(canvas, sharp, reveal);
-    }
-    if let Some(overlay) = overlay {
-        for (out, front) in canvas
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(overlay.as_chunks::<4>().0)
-        {
-            let alpha = u16::from(front[3]);
-            for c in 0..3 {
-                out[c] =
-                    (u16::from(front[c]) + u16::from(out[c]) * (255 - alpha) / 255).min(255) as u8;
+    for y in rect.y..rect.y + rect.h {
+        let start = (y as usize * width as usize + rect.x as usize) * 4;
+        let span = start..start + rect.w as usize * 4;
+        let row = &mut canvas[span.clone()];
+        for pixel in row.as_chunks_mut::<4>().0 {
+            pixel.copy_from_slice(&background);
+        }
+        if let Some((backdrop, sharp, reveal)) = backdrop {
+            backdrop.paint(row, start, sharp, reveal);
+        }
+        if let Some(overlay) = overlay {
+            for (out, front) in row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(overlay[span].as_chunks::<4>().0)
+            {
+                let alpha = u16::from(front[3]);
+                for c in 0..3 {
+                    out[c] = (u16::from(front[c]) + u16::from(out[c]) * (255 - alpha) / 255)
+                        .min(255) as u8;
+                }
             }
         }
-    }
-    for pixel in canvas.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-        pixel[3] = 255;
+        for pixel in row.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+            pixel[3] = 255;
+        }
     }
 }
 
@@ -796,6 +864,161 @@ mod tests {
             (before.x, before.y, before.w, before.h),
             (after.x, after.y, after.w, after.h)
         );
+    }
+
+    #[test]
+    fn partial_frames_equal_full_repaints() {
+        // The lock's two outputs on one renderer: the laptop's 2880x1800 at 1.5 and a 1280x800 at 1,
+        // each drawn into two alternating buffers and checked against a full repaint at every step.
+        let palette = crate::appearance::palette(None);
+        let background = palette.get("background").unwrap();
+        let picture = |k: u32| {
+            Arc::new(image::RgbaImage::from_fn(640, 400, |x, y| {
+                image::Rgba([(x * k) as u8, (y * 3) as u8, ((x ^ y) + k) as u8, 255])
+            }))
+        };
+        let wallpaper = crate::appearance::Wallpaper {
+            sharp: picture(3),
+            blurred: picture(5),
+        };
+        let mut renderer = bead_render::renderer(bead_render::RendererKind::Cpu).unwrap();
+        let mut full = bead_render::renderer(bead_render::RendererKind::Cpu).unwrap();
+        let mut outputs = [(2880u32, 1800u32, 1.5f32), (1280, 800, 1.)].map(|(w, h, s)| {
+            let blank = || (vec![0u8; w as usize * h as usize * 4], Damage::full(w, h));
+            let backdrop = Backdrop::new(&wallpaper, w, h).veiled(false);
+            (
+                lock_view(),
+                Overlay::default(),
+                [blank(), blank()],
+                0,
+                backdrop,
+                (w, h, s),
+            )
+        });
+        let (n, b) = (Value::Number, Value::Bool);
+        let steps = [
+            ("rest", 0., true, vec![]),
+            (
+                "first key",
+                0.3,
+                true,
+                vec![
+                    ("awake", b(true)),
+                    ("bullets", n(1.)),
+                    ("grow", n(0.35)),
+                    ("seed", n(0.2)),
+                ],
+            ),
+            ("grow", 0.7, true, vec![("grow", n(0.8)), ("seed", n(1.08))]),
+            ("grown", 1., true, vec![("grow", n(1.)), ("seed", n(1.))]),
+            (
+                "seed 2",
+                1.,
+                true,
+                vec![("bullets", n(2.)), ("seed", n(0.2))],
+            ),
+            (
+                "seed 3",
+                1.,
+                true,
+                vec![("bullets", n(3.)), ("seed", n(0.6))],
+            ),
+            (
+                "seed 4",
+                1.,
+                true,
+                vec![("bullets", n(4.)), ("seed", n(1.08))],
+            ),
+            ("seed 4 settled", 1., true, vec![("seed", n(1.))]),
+            ("unchanged", 1., true, vec![]),
+            ("caps", 1., true, vec![("caps", b(true))]),
+            (
+                "wrong",
+                1.,
+                true,
+                vec![("wrong", b(true)), ("shake", n(-9.33))],
+            ),
+            ("shake", 1., true, vec![("shake", n(8.))]),
+            ("shake back", 1., true, vec![("shake", n(-2.5))]),
+            ("settled", 1., true, vec![("shake", n(0.))]),
+            (
+                "message gone",
+                1.,
+                true,
+                vec![("wrong", b(false)), ("bullets", n(0.))],
+            ),
+            ("blur back", 0.6, true, vec![]),
+            ("blurred", 0., true, vec![]),
+            (
+                "minute",
+                0.,
+                true,
+                vec![("minute", Value::Text("01".into()))],
+            ),
+            ("field to output 2", 0., false, vec![]),
+        ];
+        let mut model = default_model();
+        for (name, sharp, first, edits) in steps {
+            model.extend(edits.into_iter().map(|(k, v)| (k.to_string(), v)));
+            for (i, (view, overlay, buffers, commits, backdrop, (w, h, s))) in
+                outputs.iter_mut().enumerate()
+            {
+                let (w, h, s) = (*w, *h, *s);
+                let mut model = model.clone();
+                model.insert("active".into(), Value::Bool(first == (i == 0)));
+                let layout = ((w as f32 / s) as u32, (h as f32 / s) as u32);
+                let scene = view.render(layout.0, layout.1, model).unwrap();
+                let blend = Some((sharp, 1.));
+                let changed = overlay
+                    .update(&mut *renderer, &scene, (w, h, s), blend)
+                    .unwrap();
+                let area: u32 = changed.iter().map(|r| r.w * r.h).sum();
+                if !changed.is_empty() {
+                    let slot = *commits % 2;
+                    let region = age(buffers, slot, &changed);
+                    let canvas = &mut buffers[slot].0;
+                    let blend = Some((&*backdrop, sharp, 1.));
+                    compose(canvas, w, region, background, blend, Some(&overlay.pixels));
+                    *commits += 1;
+                }
+                let shown = &buffers[(*commits + 1) % 2].0;
+                let pixels = rasterize(&mut *full, &scene, w, h, s).unwrap();
+                let mut expected = vec![0; pixels.len()];
+                let blend = Some((&*backdrop, sharp, 1.));
+                compose(
+                    &mut expected,
+                    w,
+                    Damage::full(w, h),
+                    background,
+                    blend,
+                    Some(&pixels),
+                );
+                let delta = shown
+                    .iter()
+                    .zip(&expected)
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max();
+                assert_eq!(delta, Some(0), "{name} output {i}: {changed:?}");
+                // Field steps repaint a small part of the field's output and nothing on the other.
+                if name.starts_with("seed") || name.starts_with("shake") {
+                    let small = area < w * h / 8;
+                    assert!(
+                        if first == (i == 0) { small } else { area == 0 },
+                        "{name} output {i}: {changed:?}"
+                    );
+                }
+                if name == "unchanged" {
+                    assert!(changed.is_empty(), "{name} output {i}: {changed:?}");
+                }
+            }
+        }
+        // A new size or scale repaints in full, with the backdrop as it was.
+        let (view, overlay, ..) = &mut outputs[0];
+        let scene = view.render(1920, 1200, model).unwrap();
+        for (w, h, s) in [(1920, 1200, 1.), (1920, 1200, 1.25)] {
+            let changed = overlay.update(&mut *renderer, &scene, (w, h, s), Some((0., 1.)));
+            assert_eq!(changed.unwrap(), [Damage::full(w, h)]);
+        }
     }
 
     #[test]

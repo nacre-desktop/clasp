@@ -781,6 +781,8 @@ impl App {
         )?;
         crate::view::compose(
             canvas,
+            w,
+            bead_render::Damage::full(w, h),
             self.palette.get("background")?,
             self.backdrop.as_ref().map(|b| (b, 0., 1.)),
             Some(&overlay[..]),

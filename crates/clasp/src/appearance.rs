@@ -521,13 +521,14 @@ impl Backdrop {
     pub fn size(&self) -> (u32, u32) {
         self.sharp.dimensions()
     }
-    pub fn paint(&self, pixels: &mut [u8], amount: f32, reveal: f32) {
+    /// Blends into `pixels`, which start at byte `at` of a frame of this size.
+    pub fn paint(&self, pixels: &mut [u8], at: usize, amount: f32, reveal: f32) {
         let mix = (amount.clamp(0., 1.) * 255.) as u16;
         // Bead CPU target uses premultiplied RGBA; both wallpapers are opaque.
         for ((out, a), b) in pixels
             .iter_mut()
-            .zip(self.blurred.as_raw())
-            .zip(self.sharp.as_raw())
+            .zip(&self.blurred.as_raw()[at..])
+            .zip(&self.sharp.as_raw()[at..])
         {
             let color = ((u16::from(*a) * (255 - mix) + u16::from(*b) * mix) / 255) as f32;
             *out = (f32::from(*out) * (1. - reveal) + color * reveal) as u8;

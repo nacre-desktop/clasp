@@ -10,7 +10,7 @@ use crate::{
     view::View,
 };
 use bead_core::Value;
-use bead_render::{Renderer, RendererKind};
+use bead_render::{Damage, Renderer, RendererKind};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     output::{OutputHandler, OutputState},
@@ -36,7 +36,10 @@ use smithay_client_toolkit::{
         SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
         SessionLockSurfaceConfigure,
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{
+        Shm, ShmHandler,
+        slot::{Buffer, CreateBufferError, SlotPool},
+    },
 };
 use std::{
     collections::BTreeMap,
@@ -73,6 +76,9 @@ struct Output {
     fractional: Option<(WpFractionalScaleV1, WpViewport)>,
     view: Option<View>,
     backdrop: Option<Backdrop>,
+    overlay: crate::view::Overlay,
+    /// Each buffer with what changed since it was last drawn.
+    buffers: Vec<(Buffer, Damage)>,
     pending_frame: bool,
     dirty: bool,
     healthy: bool,
@@ -296,6 +302,8 @@ impl App {
             .ok()
             .flatten(),
             backdrop: None,
+            overlay: Default::default(),
+            buffers: Vec::new(),
             pending_frame: false,
             dirty: true,
             healthy: false,
@@ -635,23 +643,49 @@ impl App {
         let zoom = self.options.zoom;
         let ((mut width, mut height), view_size, mut raster) =
             frame_size(output.size, output.scale, zoom);
-        let create = |pool: &mut SlotPool, width: u32, height: u32| {
-            pool.create_buffer(
+        // A released buffer of this size, else a new one (all stale); past three the oldest goes.
+        let take = |pool: &mut SlotPool,
+                    buffers: &mut Vec<(Buffer, Damage)>,
+                    width: u32,
+                    height: u32|
+         -> Result<usize, CreateBufferError> {
+            buffers.retain(|(b, _)| (b.stride(), b.height()) == (width as i32 * 4, height as i32));
+            if let Some(slot) = buffers.iter().position(|(b, _)| b.canvas(pool).is_some()) {
+                return Ok(slot);
+            }
+            if buffers.len() == 3 {
+                buffers.remove(0);
+            }
+            let (buffer, _) = pool.create_buffer(
                 width as i32,
                 height as i32,
                 width as i32 * 4,
                 wayland_client::protocol::wl_shm::Format::Xrgb8888,
-            )
-            .map(|(buffer, _)| buffer)
+            )?;
+            buffers.push((buffer, Damage::full(width, height)));
+            Ok(buffers.len() - 1)
         };
-        let buffer = match create(&mut self.pool, width, height) {
+        let slot = match take(&mut self.pool, &mut output.buffers, width, height) {
             // A buffer at the output's scale that fails to allocate falls back to scale 1.
             Err(_) if (width, height) != output.size => {
                 ((width, height), _, raster) = frame_size(output.size, 120, zoom);
-                create(&mut self.pool, width, height)?
+                take(&mut self.pool, &mut output.buffers, width, height)?
             }
-            buffer => buffer?,
+            slot => slot?,
         };
+        if let Some(wallpaper) = &self.wallpaper
+            && output
+                .backdrop
+                .as_ref()
+                .is_none_or(|b| b.size() != (width, height))
+        {
+            output.backdrop = Some(Backdrop::new(wallpaper, width, height).veiled(self.light));
+        }
+        let blend = output
+            .backdrop
+            .is_some()
+            .then_some((self.sharp, self.reveal));
+        let background = self.palette.get("background")?;
         let active = self
             .active
             .as_ref()
@@ -703,13 +737,15 @@ impl App {
             ("can_power".into(), Value::Bool(self.can_power.1)),
         ]);
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-            || -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            || -> Result<Vec<Damage>, Box<dyn std::error::Error>> {
                 let scene = output.view.as_mut().ok_or("view unavailable")?.render(
                     view_size.0,
                     view_size.1,
                     model,
                 )?;
-                crate::view::rasterize(&mut *self.renderer, &scene, width, height, raster)
+                output
+                    .overlay
+                    .update(&mut *self.renderer, &scene, (width, height, raster), blend)
             },
         ))
         .unwrap_or_else(|_| Err("view rendering failed".into()));
@@ -739,39 +775,58 @@ impl App {
                 },
             );
         }
-        if let Some(wallpaper) = &self.wallpaper
-            && output
-                .backdrop
-                .as_ref()
-                .is_none_or(|b| b.size() != (width, height))
-        {
-            output.backdrop = Some(Backdrop::new(wallpaper, width, height).veiled(self.light));
+        let changed = match &rendered {
+            Ok(changed) => changed.clone(),
+            // A failed frame shows the backdrop alone and keeps nothing: the next one is full.
+            Err(_) => {
+                output.overlay = Default::default();
+                vec![Damage::full(width, height)]
+            }
+        };
+        if changed.is_empty() {
+            // Nothing on this output changed: no commit, no frame callback.
+            output.dirty = false;
+            return Ok(());
         }
-        let canvas = buffer.canvas(&mut self.pool).ok_or("buffer unavailable")?;
+        let region = crate::view::age(&mut output.buffers, slot, &changed);
+        let buffer = &output.buffers[slot].0;
+        // take() found it released, so neither this nor attach_to fails; if one did, repaint in full.
+        let Some(canvas) = buffer.canvas(&mut self.pool) else {
+            output.overlay = Default::default();
+            return Err("buffer unavailable".into());
+        };
         crate::view::compose(
             canvas,
-            self.palette.get("background")?,
+            width,
+            region,
+            background,
             output
                 .backdrop
                 .as_ref()
                 .map(|b| (b, self.sharp, self.reveal)),
-            rendered.as_deref().ok(),
+            rendered.is_ok().then_some(&output.overlay.pixels[..]),
         );
         output.lock.wl_surface().frame(
             qh,
             smithay_client_toolkit::compositor::FrameCallbackData(output.lock.wl_surface().clone()),
         );
-        buffer.attach_to(output.lock.wl_surface())?;
+        buffer
+            .attach_to(output.lock.wl_surface())
+            .inspect_err(|_| output.overlay = Default::default())?;
         // Without a fractional scale the buffer is a whole multiple of the surface: its buffer scale.
         let factor = (width / output.size.0) as i32;
         if output.fractional.is_none() && factor != output.buffer_scale {
             output.lock.wl_surface().set_buffer_scale(factor);
             output.buffer_scale = factor;
         }
-        output
-            .lock
-            .wl_surface()
-            .damage_buffer(0, 0, width as i32, height as i32);
+        for rect in changed {
+            output.lock.wl_surface().damage_buffer(
+                rect.x as i32,
+                rect.y as i32,
+                rect.w as i32,
+                rect.h as i32,
+            );
+        }
         output.lock.wl_surface().commit();
         output.pending_frame = true;
         output.dirty = false;
@@ -989,6 +1044,8 @@ impl SessionLockHandler for App {
             output.size = (w, h);
             output.pending_frame = false;
             output.dirty = true;
+            // Each configure is answered with a full frame, as before damage.
+            output.overlay = Default::default();
             if let Some((_, viewport)) = &output.fractional {
                 viewport.set_destination(w as i32, h as i32);
             }
