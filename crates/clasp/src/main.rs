@@ -128,7 +128,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if args.is_empty() || args == ["--help"] {
         println!(
-            "clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion] [--no-accessibility]\nclasp greet [--no-accessibility]\nclasp export-appearance UID\nclasp --check\nCLASP_NO_ACCESSIBILITY=1 also disables the screen-reader tree."
+            "clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale ZOOM] [--reduced-motion] [--no-accessibility]\nclasp greet [--no-accessibility]\nclasp export-appearance UID\nclasp --check\nCLASP_NO_ACCESSIBILITY=1 also disables the screen-reader tree."
         );
         return Ok(());
     }
@@ -138,7 +138,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut options = lock::Options {
         wallpaper: None,
         palette: None,
-        scale: 1.,
+        zoom: 1.,
         reduced_motion: false,
         accessibility: true,
         ready: None,
@@ -156,12 +156,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 match args[i - 1].as_str() {
                     "--wallpaper" => options.wallpaper = Some(value.into()),
                     "--palette" => options.palette = Some(value.into()),
-                    _ => {
-                        options.scale = value.parse()?;
-                        if !options.scale.is_finite() || !(1.0..=1.5).contains(&options.scale) {
-                            return Err("scale outside 1..1.5".into());
-                        }
-                    }
+                    _ => options.zoom = lock::zoom(value)?,
                 }
             }
             "--ready-fd" => {

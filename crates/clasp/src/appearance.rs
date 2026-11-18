@@ -518,6 +518,9 @@ impl Backdrop {
         }
         self
     }
+    pub fn size(&self) -> (u32, u32) {
+        self.sharp.dimensions()
+    }
     pub fn paint(&self, pixels: &mut [u8], amount: f32, reveal: f32) {
         let mix = (amount.clamp(0., 1.) * 255.) as u16;
         // Bead CPU target uses premultiplied RGBA; both wallpapers are opaque.

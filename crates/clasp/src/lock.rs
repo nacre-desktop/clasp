@@ -21,6 +21,13 @@ use smithay_client_toolkit::{
             ping::{Ping, make_ping},
         },
         calloop_wayland_source::WaylandSource,
+        protocols::wp::{
+            fractional_scale::v1::client::{
+                wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+                wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+            },
+            viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+        },
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -40,7 +47,7 @@ use std::{
     time::{Duration, Instant},
 };
 use wayland_client::{
-    Connection, QueueHandle, WEnum,
+    Connection, Proxy, QueueHandle, WEnum,
     globals::registry_queue_init,
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
 };
@@ -48,7 +55,8 @@ use wayland_client::{
 pub struct Options {
     pub wallpaper: Option<PathBuf>,
     pub palette: Option<PathBuf>,
-    pub scale: f32,
+    /// `--scale`: a UI zoom on top of the output's own scale.
+    pub zoom: f32,
     pub reduced_motion: bool,
     pub accessibility: bool,
     pub ready: Option<std::os::unix::net::UnixStream>,
@@ -56,17 +64,36 @@ pub struct Options {
 struct Output {
     output: wl_output::WlOutput,
     lock: SessionLockSurface,
+    /// The configure size, in logical px.
     size: (u32, u32),
+    /// The compositor's preferred scale in 120ths, 120 until it sends one, and the integer
+    /// buffer scale last committed where it offers no fractional scale.
+    scale: u32,
+    buffer_scale: i32,
+    fractional: Option<(WpFractionalScaleV1, WpViewport)>,
     view: Option<View>,
     backdrop: Option<Backdrop>,
     pending_frame: bool,
     dirty: bool,
     healthy: bool,
 }
+impl Drop for Output {
+    fn drop(&mut self) {
+        // Before the fields drop the lock surface and its wl_surface.
+        if let Some((fractional, viewport)) = &self.fractional {
+            fractional.destroy();
+            viewport.destroy();
+        }
+    }
+}
 struct NativeKeyboard;
 struct NativePointer;
+struct NativeScale;
+struct NoEvents;
 struct App {
     compositor: CompositorState,
+    /// Both or neither: a fractional scale is drawn through a viewport.
+    scaling: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
     outputs: OutputState,
     registry: RegistryState,
     seats: SeatState,
@@ -149,6 +176,10 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let a11y_status = a11y::enabled(options.accessibility).then(|| a11y::status(wake.clone()));
     let mut app = App {
         compositor: CompositorState::bind(&globals, &qh)?,
+        scaling: globals
+            .bind(&qh, 1..=1, NoEvents)
+            .ok()
+            .zip(globals.bind(&qh, 1..=1, NoEvents).ok()),
         outputs: OutputState::new(&globals, &qh),
         registry: RegistryState::new(&globals),
         seats: SeatState::new(&globals, &qh),
@@ -236,6 +267,12 @@ impl App {
             return Ok(());
         }
         let surface = self.compositor.create_surface(qh);
+        let fractional = self.scaling.as_ref().map(|(manager, viewporter)| {
+            (
+                manager.get_fractional_scale(&surface, qh, NativeScale),
+                viewporter.get_viewport(&surface, qh, NoEvents),
+            )
+        });
         let lock = self
             .owner
             .as_ref()
@@ -245,6 +282,9 @@ impl App {
             output,
             lock,
             size: (0, 0),
+            scale: 120,
+            buffer_scale: 1,
+            fractional,
             view: std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 View::lock(
                     self.package.clone()?,
@@ -431,16 +471,6 @@ impl App {
         }
         if let Ok(wallpaper) = self.wallpaper_rx.try_recv() {
             self.wallpaper = wallpaper;
-            if let Some(wallpaper) = &self.wallpaper {
-                for output in &mut self.surfaces {
-                    if output.size.0 > 0 {
-                        output.backdrop = Some(
-                            Backdrop::new(wallpaper, output.size.0, output.size.1)
-                                .veiled(self.light),
-                        );
-                    }
-                }
-            }
             self.dirty();
         }
         let now = Instant::now();
@@ -602,7 +632,26 @@ impl App {
         qh: &QueueHandle<Self>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let output = &mut self.surfaces[index];
-        let (width, height) = output.size;
+        let zoom = self.options.zoom;
+        let ((mut width, mut height), view_size, mut raster) =
+            frame_size(output.size, output.scale, zoom);
+        let create = |pool: &mut SlotPool, width: u32, height: u32| {
+            pool.create_buffer(
+                width as i32,
+                height as i32,
+                width as i32 * 4,
+                wayland_client::protocol::wl_shm::Format::Xrgb8888,
+            )
+            .map(|(buffer, _)| buffer)
+        };
+        let buffer = match create(&mut self.pool, width, height) {
+            // A buffer at the output's scale that fails to allocate falls back to scale 1.
+            Err(_) if (width, height) != output.size => {
+                ((width, height), _, raster) = frame_size(output.size, 120, zoom);
+                create(&mut self.pool, width, height)?
+            }
+            buffer => buffer?,
+        };
         let active = self
             .active
             .as_ref()
@@ -655,15 +704,12 @@ impl App {
         ]);
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-                // The view is laid out in logical px; the raster is scaled to the output.
-                let scale = self.options.scale;
-                let logical = |px: u32| (px as f32 / scale).round() as u32;
                 let scene = output.view.as_mut().ok_or("view unavailable")?.render(
-                    logical(width),
-                    logical(height),
+                    view_size.0,
+                    view_size.1,
                     model,
                 )?;
-                crate::view::rasterize(&mut *self.renderer, &scene, width, height, scale)
+                crate::view::rasterize(&mut *self.renderer, &scene, width, height, raster)
             },
         ))
         .unwrap_or_else(|_| Err("view rendering failed".into()));
@@ -693,12 +739,15 @@ impl App {
                 },
             );
         }
-        let (buffer, canvas) = self.pool.create_buffer(
-            width as i32,
-            height as i32,
-            width as i32 * 4,
-            wayland_client::protocol::wl_shm::Format::Xrgb8888,
-        )?;
+        if let Some(wallpaper) = &self.wallpaper
+            && output
+                .backdrop
+                .as_ref()
+                .is_none_or(|b| b.size() != (width, height))
+        {
+            output.backdrop = Some(Backdrop::new(wallpaper, width, height).veiled(self.light));
+        }
+        let canvas = buffer.canvas(&mut self.pool).ok_or("buffer unavailable")?;
         crate::view::compose(
             canvas,
             self.palette.get("background")?,
@@ -713,6 +762,12 @@ impl App {
             smithay_client_toolkit::compositor::FrameCallbackData(output.lock.wl_surface().clone()),
         );
         buffer.attach_to(output.lock.wl_surface())?;
+        // Without a fractional scale the buffer is a whole multiple of the surface: its buffer scale.
+        let factor = (width / output.size.0) as i32;
+        if output.fractional.is_none() && factor != output.buffer_scale {
+            output.lock.wl_surface().set_buffer_scale(factor);
+            output.buffer_scale = factor;
+        }
         output
             .lock
             .wl_surface()
@@ -731,6 +786,35 @@ impl App {
 /// against the account.
 fn submit_starts_attempt(secret_len: usize, healthy: bool, backoff_over: bool) -> bool {
     secret_len > 0 && healthy && backoff_over
+}
+
+/// The allocation bound for one buffer, in px.
+fn bounded(width: u64, height: u64) -> bool {
+    width > 0 && height > 0 && width <= 16384 && height <= 16384 && width * height <= 64_000_000
+}
+
+/// The buffer size, layout size and raster scale of a `logical` lock surface at the compositor's
+/// preferred `scale` (in 120ths) under the `--scale` `zoom`. The buffer rounds half away from
+/// zero as the fractional-scale protocol asks; one past the allocation bound falls back to scale 1.
+fn frame_size(logical: (u32, u32), scale: u32, zoom: f32) -> ((u32, u32), (u32, u32), f32) {
+    let physical = |px: u32| (u64::from(px) * u64::from(scale) + 60) / 120;
+    let (width, height) = (physical(logical.0), physical(logical.1));
+    let (buffer, s) = if bounded(width, height) {
+        ((width as u32, height as u32), scale as f32 / 120.)
+    } else {
+        (logical, 1.)
+    };
+    let layout = |px: u32| (px as f32 / zoom).round() as u32;
+    (buffer, (layout(logical.0), layout(logical.1)), s * zoom)
+}
+
+/// Parses `--scale`, the UI zoom.
+pub fn zoom(value: &str) -> Result<f32, Box<dyn std::error::Error>> {
+    let zoom: f32 = value.parse()?;
+    if !zoom.is_finite() || !(1.0..=1.5).contains(&zoom) {
+        return Err("scale outside 1..1.5".into());
+    }
+    Ok(zoom)
 }
 
 /// The loop's period while something animates.
@@ -893,7 +977,7 @@ impl SessionLockHandler for App {
     ) {
         let (w, h) = configure.new_size;
         // Bounded allocations; invalid dimensions leave the compositor's safe frame.
-        if w == 0 || h == 0 || w > 16384 || h > 16384 || u64::from(w) * u64::from(h) > 64_000_000 {
+        if !bounded(w.into(), h.into()) {
             return;
         }
         if let Some(index) = self
@@ -905,22 +989,31 @@ impl SessionLockHandler for App {
             output.size = (w, h);
             output.pending_frame = false;
             output.dirty = true;
-            output.backdrop = self
-                .wallpaper
-                .as_ref()
-                .map(|wallpaper| Backdrop::new(wallpaper, w, h).veiled(self.light));
+            if let Some((_, viewport)) = &output.fractional {
+                viewport.set_destination(w as i32, h as i32);
+            }
             let _ = self.paint(index, qh);
         }
     }
 }
 impl CompositorHandler for App {
+    /// The integer scale, followed only where there is no fractional one (set_buffer_scale is v3).
     fn scale_factor_changed(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: i32,
+        surface: &wl_surface::WlSurface,
+        factor: i32,
     ) {
+        if let Some(output) = self
+            .surfaces
+            .iter_mut()
+            .find(|s| s.lock.wl_surface() == surface)
+            && output.fractional.is_none()
+            && surface.version() >= 3
+        {
+            output.scale = (factor.max(0) as u32).saturating_mul(120);
+        }
         self.dirty();
     }
     fn transform_changed(
@@ -1132,6 +1225,32 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_pointer::WlPointer, App> fo
         }
     }
 }
+/// A new preferred scale only marks its surface dirty: nothing waits for one.
+impl smithay_client_toolkit::dispatch2::Dispatch2<WpFractionalScaleV1, App> for NativeScale {
+    fn event(
+        &self,
+        app: &mut App,
+        fractional: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && let Some(output) = app
+                .surfaces
+                .iter_mut()
+                .find(|s| s.fractional.as_ref().is_some_and(|(f, _)| f == fractional))
+            && output.scale != scale
+        {
+            output.scale = scale;
+            output.dirty = true;
+        }
+    }
+}
+/// The viewporter, the fractional-scale manager and viewports send no events.
+impl<I: Proxy> smithay_client_toolkit::dispatch2::Dispatch2<I, App> for NoEvents {
+    fn event(&self, _: &mut App, _: &I, _: I::Event, _: &Connection, _: &QueueHandle<App>) {}
+}
 smithay_client_toolkit::delegate_registry!(App);
 smithay_client_toolkit::delegate_dispatch2!(App);
 
@@ -1139,7 +1258,7 @@ smithay_client_toolkit::delegate_dispatch2!(App);
 mod tests {
     use super::{
         FRAME, GROW, SEED, SHAKE, WRONG, arm_minute, bezier, clock_at, clock_minute, field_motion,
-        minute_timer, next_wakeup, submit_starts_attempt, wake_source,
+        frame_size, minute_timer, next_wakeup, submit_starts_attempt, wake_source, zoom,
     };
     use smithay_client_toolkit::reexports::calloop::EventLoop;
     use std::{
@@ -1221,6 +1340,54 @@ mod tests {
                 clock_at(time / 60 * 60, c"%A %-d %B"),
                 "{time}"
             );
+        }
+    }
+
+    #[test]
+    fn surfaces_draw_at_the_output_scale_and_fall_back_to_scale_one() {
+        // No scale from the compositor (120): the configure size, laid out and rasterized as before.
+        for zoom in [1f32, 1.25, 1.5] {
+            let layout = ((1920. / zoom).round() as u32, (1080. / zoom).round() as u32);
+            assert_eq!(
+                frame_size((1920, 1080), 120, zoom),
+                ((1920, 1080), layout, zoom)
+            );
+        }
+        // The laptop: preferred_scale 180 is 1.5, so 1920x1200 logical draws 2880x1800.
+        assert_eq!(
+            frame_size((1920, 1200), 180, 1.),
+            ((2880, 1800), (1920, 1200), 1.5)
+        );
+        // Zoom lays out smaller and rasterizes larger into the same buffer; integer scale 2.
+        assert_eq!(
+            frame_size((1920, 1200), 180, 1.25),
+            ((2880, 1800), (1536, 960), 1.875)
+        );
+        assert_eq!(
+            frame_size((1280, 800), 240, 1.),
+            ((2560, 1600), (1280, 800), 2.)
+        );
+        // Half away from zero: 1366 x 1.25 = 1707.5, 769 x 1.25 = 961.25, 1001 x 1.5 = 1501.5.
+        assert_eq!(frame_size((1366, 769), 150, 1.).0, (1708, 961));
+        assert_eq!(frame_size((1001, 1), 180, 1.).0, (1502, 2));
+        // Past the bound (a side over 16384 or over 64 Mpx), or a zero or absurd scale: scale 1.
+        for (logical, scale) in [
+            ((12000, 1000), 180),
+            ((7000, 7000), 180),
+            ((1920, 1080), 0),
+            ((16384, 16384), u32::MAX),
+        ] {
+            assert_eq!(frame_size(logical, scale, 1.), (logical, logical, 1.));
+        }
+    }
+
+    #[test]
+    fn zoom_is_one_to_one_and_a_half() {
+        for value in ["1", "1.0", "1.25", "1.5"] {
+            assert!(zoom(value).is_ok(), "{value}");
+        }
+        for value in ["0.99", "1.51", "2", "-1", "NaN", "inf", "", "x"] {
+            assert!(zoom(value).is_err(), "{value}");
         }
     }
 
