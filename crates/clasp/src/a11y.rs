@@ -79,6 +79,33 @@ pub fn enabled(flag: bool) -> bool {
                 .is_some_and(|dir| std::path::Path::new(&dir).join("bus").exists())
     }
 }
+/// Asks org.a11y.Status once, off-thread like power.rs; any error means off.
+/// shortcut: a screen reader enabled while already locked is picked up at the next lock.
+pub fn status(wake: Ping) -> mpsc::Receiver<bool> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let out = std::process::Command::new("busctl")
+            .args([
+                "--user",
+                "--timeout=2",
+                "get-property",
+                "org.a11y.Bus",
+                "/org/a11y/bus",
+                "org.a11y.Status",
+                "IsEnabled",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        let _ = tx.send(out.is_ok_and(|o| o.status.success() && is_on(&o.stdout)));
+        wake.ping();
+    });
+    rx
+}
+/// Only `b true` enables; garbage and empty output do not.
+fn is_on(stdout: &[u8]) -> bool {
+    stdout.trim_ascii() == b"b true"
+}
 fn killed(value: Option<&std::ffi::OsStr>) -> bool {
     value == Some(std::ffi::OsStr::new("1"))
 }
@@ -270,6 +297,21 @@ fn announcements(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_true_enables() {
+        assert!(is_on(b"b true\n"));
+        assert!(!is_on(b"b false\n") && !is_on(b"garbage") && !is_on(b""));
+    }
+
+    #[test]
+    fn kill_switch_disables() {
+        assert!(killed(Some("1".as_ref())));
+        assert!(!killed(Some("0".as_ref())) && !killed(None));
+        // SAFETY: single test touching this variable.
+        unsafe { std::env::set_var("CLASP_NO_ACCESSIBILITY", "1") };
+        assert!(!enabled(true));
+    }
     use crate::view::View;
     use bead_core::Value;
     use std::collections::BTreeMap;

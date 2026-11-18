@@ -115,6 +115,7 @@ struct App {
     confirm: Option<u32>,
     reveal: f32,
     a11y: Option<A11y>,
+    a11y_status: Option<Receiver<bool>>,
     wake: Ping,
 }
 
@@ -145,7 +146,7 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let now = Instant::now();
     // Lock acquisition and unlock never wait on the accessibility thread.
     let package = crate::view::package(&crate::ui_root(), false).ok();
-    let a11y = a11y::enabled(options.accessibility).then(|| A11y::new(wake.clone()));
+    let a11y_status = a11y::enabled(options.accessibility).then(|| a11y::status(wake.clone()));
     let mut app = App {
         compositor: CompositorState::bind(&globals, &qh)?,
         outputs: OutputState::new(&globals, &qh),
@@ -190,7 +191,8 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
         power_result: None,
         confirm: None,
         reveal: 0.,
-        a11y,
+        a11y: None,
+        a11y_status,
         wake,
     };
     app.owner = Some(SessionLockState::new(&globals, &qh).lock(&qh)?);
@@ -406,6 +408,13 @@ impl App {
     /// Returns how long the loop may sleep before the next tick.
     fn tick(&mut self, qh: &QueueHandle<Self>) -> Option<Duration> {
         self.a11y_actions();
+        if let Some(on) = self.a11y_status.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.a11y_status = None;
+            if on {
+                self.a11y = Some(A11y::new(self.wake.clone()));
+                self.dirty();
+            }
+        }
         if let Ok(caps) = self.power_caps.try_recv() {
             self.can_power = caps;
             self.dirty();
