@@ -143,6 +143,15 @@ These are source observations, not an audit of any installed machine. The
 current sleep hooks alone do not prove race-free resume. See the immutable
 [Nacre source tree](https://github.com/nacre-desktop/nacre/tree/9a804dedbde11684336d8ae1be930fa1d3172b8a).
 
+### Lock look (C0044, v6 "Lacquer and inlay")
+
+The lock follows the owner's spec canvas (page "Final"; claude.ai artifact 9Mh9TRbe3vSQbjvHKox7qL), light and dark by `palette.mode`.
+Rest is a round pearl field with "Type to unlock"; any key grows it (300 ms) into a thread with one seed per character (20 drawn),
+Caps chip, and a signal-rim shake with "knots" on a wrong password; a second output shows the clock and a notice only.
+The offset Commissioner clock, veil and bottom-right icon pills come from `ui/main.luau`; colours are token keys only,
+with one legacy table in `appearance.rs`. The field follows the pointer; Ctrl+Backspace clears. Animations count as `moving`
+in `tick()` and the 2 s message end is a `next_wakeup()` deadline, so idle stays at 0.03 wakeups/s. The greeter keeps its look.
+
 ### Lock lifecycle
 
 Clasp requests `ext-session-lock-v1`, immediately prepares an opaque surface per
