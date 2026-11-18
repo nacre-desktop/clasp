@@ -152,6 +152,7 @@ The offset Commissioner clock, veil and bottom-right icon pills come from `ui/ma
 with one legacy table in `appearance.rs`. The field follows the pointer; Ctrl+Backspace clears. Animations count as `moving`
 in `tick()` and the 2 s message end is a `next_wakeup()` deadline, so idle stays at 0.03 wakeups/s. The greeter keeps its look.
 The lock loads Shell's Commissioner faces by path from `$XDG_DATA_HOME/nacre/fonts` (owner, mode and size checked, parsed for the family), with the system faces and then IBM Plex as fallback; the greeter does not. The pearl is Shell's recipe (`ui/pearl.luau`).
+Each lock surface draws at its output's pixel size (C0048): with `wp_fractional_scale_v1` and `wp_viewporter` the buffer is round(logical × n/120) and the viewport destination the logical size, else the integer `wl_surface` scale goes through `set_buffer_scale`, else scale 1; `--scale` is only a UI zoom on top, the first frame never waits for a scale event, and a buffer past the allocation bound or failing to allocate falls back to scale 1.
 
 ### Lock lifecycle
 

@@ -41,7 +41,7 @@ passwords keep the lock.
 ### Run it
 
 ```sh
-clasp lock --wait-ready --wallpaper /path/wall.png --palette /path/palette.json --scale 1.25
+clasp lock --wait-ready --wallpaper /path/wall.png --palette /path/palette.json
 ```
 
 | Option | Meaning |
@@ -49,7 +49,7 @@ clasp lock --wait-ready --wallpaper /path/wall.png --palette /path/palette.json 
 | `--wait-ready` | Return only after the compositor's `locked` event. The lock client itself keeps running. Use this from idle and suspend hooks. |
 | `--wallpaper FILE` | A static image you own. Decoded in the background; never gates the lock. |
 | `--palette FILE` | Orient palette JSON, `formatVersion` 1. Without it the packaged palette is used. |
-| `--scale N` | 1.0 to 1.5. |
+| `--scale N` | An extra UI zoom, 1.0 (default) to 1.5. Each output's own scale is followed automatically (fractional through `wp_fractional_scale_v1`, else the integer one), so a 1.5 panel needs no option. |
 | `--reduced-motion` | Static blurred wallpaper, no sharpen or fade. |
 | `--no-accessibility` | No screen-reader tree ([accessibility](ACCESSIBILITY.md)); also `CLASP_NO_ACCESSIBILITY=1`. |
 

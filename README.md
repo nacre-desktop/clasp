@@ -16,7 +16,8 @@ JSON; any compositor that implements `ext-session-lock-v1` can use the lock.
 - **Lock** (`clasp lock`): covers every output, blurs the wallpaper at rest,
   sharpens while you type, blurs again when idle. Password through PAM. Keyboard
   only: Tab moves focus, Enter answers the prompt, Escape clears, F12 switches
-  keyboard layout. Caps Lock is shown. Scale 1.0 to 1.5.
+  keyboard layout. Caps Lock is shown. Draws at each output's own scale;
+  `--scale` adds a 1.0 to 1.5 UI zoom.
 - **Greet** (`clasp greet`): a greetd greeter for Cage. Type a username, answer
   the PAM prompts, pick a session from the system's Wayland session entries.
   Power controls appear when logind allows them without a polkit prompt.
@@ -67,13 +68,13 @@ greetd `config.toml` line, and the hypridle or swayidle hooks.
 printf '%s\n' 'auth required pam_unix.so' 'account required pam_unix.so' | sudo tee /etc/pam.d/clasp-lock
 
 # Lock now, and return when the screen is really locked:
-clasp lock --wait-ready --wallpaper ~/Pictures/wall.png --palette palette.json --scale 1.25
+clasp lock --wait-ready --wallpaper ~/Pictures/wall.png --palette palette.json
 ```
 
 `clasp --help` prints every option:
 
 ```text
-clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale 1.5] [--reduced-motion] [--no-accessibility]
+clasp lock [--wait-ready] [--wallpaper FILE] [--palette FILE] [--scale ZOOM] [--reduced-motion] [--no-accessibility]
 clasp greet [--no-accessibility]
 clasp export-appearance UID
 clasp --check
