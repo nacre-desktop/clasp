@@ -33,6 +33,40 @@ end
 
 local root = { id = "lock-frame", width = "100%", height = "100%" }
 
+-- The corner: layout code, restart, power off, 59 px pills in the bottom right.
+local function pill(id, index, icon, aria, action, code)
+    local w = 59
+    local face = ui.Text { id = id .. "-icon", text = icon, width = 21, height = 28, family = t.symbol_family,
+        font_size = 21, color = "icon", text_align = "center" }
+    if code then
+        w = (32 + 21 + 8) + measure(code, family, 16, 500)
+        face = ui.Row { id = id .. "-face", align = "center", gap = 8, face, text(id .. "-code", code, 16, 500, "ink") }
+    end
+    return kit.Button {
+        id = id, width = w, height = 59, padding = 0, radius = 29.5, press_scale = 1,
+        fill = ui.alpha("surface", .84), hover_fill = ui.alpha("surface", .84),
+        border_color = focus == index and "primary" or ui.alpha("ink", .14), border_width = (focus == index and 2 or 1),
+        aria_label = aria, on_activate = ui.action(action),
+        ui.Row { id = id .. "-body", width = "100%", height = "100%", align = "center", justify = "center", face },
+    }, w
+end
+local corner = { id = "corner", position = "absolute", right = 37, bottom = 35, height = 59, align = "center", gap = 11 }
+local width, count = 0, 0
+local function add(button, w)
+    table.insert(corner, button)
+    width, count = width + w, count + 1
+end
+if layout_count > 1 then
+    local code = string.match(layout, "%((%u%u)%)") or string.upper(string.sub(layout, 1, 2))
+    add(pill("layout-toggle", 1, "keyboard", "Keyboard layout " .. layout .. ". Press F12 to switch.", "layout_next", code))
+end
+if can_restart then add(pill("restart", 2, "restart_alt", "Restart computer; press Enter twice to confirm", "restart")) end
+if can_power then add(pill("poweroff", 3, "power_settings_new", "Power off; press Enter twice to confirm", "poweroff")) end
+if count > 0 then
+    corner.width = width + (count - 1) * 11
+    table.insert(root, ui.Row(corner))
+end
+
 -- The clock and date: offset left, or centred on a second output.
 local size = (second and 160 or 235) * cs
 table.insert(root, ui.Column {
@@ -40,7 +74,7 @@ table.insert(root, ui.Column {
     width = second and "100%" or nil, align = second and "center" or "start", gap = (second and 21 or 17.5) * cs,
     ui.Row {
         id = "clock-digits", width = second and "100%" or nil, height = size * 0.9, align = "start",
-        justify = second and "center" or nil, gap = 19 * cs,
+        justify = second and "center" or nil, gap = 19 * cs - 0.06 * size, -- less the glyph's side bearing
         -- CSS line-height .9: the glyphs sit .305 em above where Bead's 1.4 em line puts them.
         text("time", time, size, dweight, "ink", { family = display, translate_y = -0.305 * size }),
         ui.Column { id = "period-slot", padding_top = 21 * cs, text("period", period, 29 * cs, 400, "primary") },
@@ -106,37 +140,4 @@ end
 table.insert(root, ui.Box { id = "auth-controls", position = "absolute", left = 0, bottom = "13%", width = "100%",
     height = 75, ui.Row { id = "field-row", width = "100%", height = 75, justify = "center", field }, ui.Row(meta) })
 
--- The corner: layout code, restart, power off, 59 px pills in the bottom right.
-local function pill(id, index, icon, aria, action, code)
-    local w = 59
-    local face = ui.Text { id = id .. "-icon", text = icon, width = 21, height = 28, family = t.symbol_family,
-        font_size = 21, color = "icon", text_align = "center" }
-    if code then
-        w = (32 + 21 + 8) + measure(code, family, 16, 500)
-        face = ui.Row { id = id .. "-face", align = "center", gap = 8, face, text(id .. "-code", code, 16, 500, "ink") }
-    end
-    return kit.Button {
-        id = id, width = w, height = 59, padding = 0, radius = 29.5, press_scale = 1,
-        fill = ui.alpha("surface", .84), hover_fill = ui.alpha("surface", .84),
-        border_color = focus == index and "primary" or ui.alpha("ink", .14), border_width = (focus == index and 2 or 1),
-        aria_label = aria, on_activate = ui.action(action),
-        ui.Row { id = id .. "-body", width = "100%", height = "100%", align = "center", justify = "center", face },
-    }, w
-end
-local corner = { id = "corner", position = "absolute", right = 37, bottom = 35, height = 59, align = "center", gap = 11 }
-local width, count = 0, 0
-local function add(button, w)
-    table.insert(corner, button)
-    width, count = width + w, count + 1
-end
-if layout_count > 1 then
-    local code = string.match(layout, "%((%u%u)%)") or string.upper(string.sub(layout, 1, 2))
-    add(pill("layout-toggle", 1, "keyboard", "Keyboard layout " .. layout .. ". Press F12 to switch.", "layout_next", code))
-end
-if can_restart then add(pill("restart", 2, "restart_alt", "Restart computer; press Enter twice to confirm", "restart")) end
-if can_power then add(pill("poweroff", 3, "power_settings_new", "Power off; press Enter twice to confirm", "poweroff")) end
-if count > 0 then
-    corner.width = width + (count - 1) * 11
-    table.insert(root, ui.Row(corner))
-end
 return ui.Box(root)
