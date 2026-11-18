@@ -64,7 +64,10 @@ Tab and Shift+Tab move focus, F12 (or the layout chip) cycles the compositor's
 keyboard layouts when there is more than one.
 
 Nacre users: the current wallpaper and palette live in Nacre's state; Nacre will
-wire the lock command itself. Until then pass the files by hand.
+wire the lock command itself. Until then pass the files by hand:
+`--palette ~/.local/state/nacre/presentation.json` (Nacre's live palette, `version` 1
+with `mode` and `colours`, accepted as is) and the lock still on the `path =` line of
+`~/.config/hypr/hyprlock.conf`.
 
 ## 3. Idle and suspend hooks
 

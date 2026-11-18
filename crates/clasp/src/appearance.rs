@@ -350,6 +350,12 @@ pub fn theme(path: Option<&Path>) -> (Palette, bool) {
     let read = || -> Result<(Palette, bool), Box<dyn std::error::Error>> {
         let path = std::ffi::CString::new(path.ok_or("no palette")?.as_os_str().as_bytes())?;
         let bytes = read_export_file(libc::AT_FDCWD, &path, 65536, unsafe { libc::getuid() })?;
+        // Nacre's ~/.local/state/nacre/presentation.json names its version `version`; mode and colours match.
+        let mut document: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if document.get("formatVersion").is_none() && document["version"] == 1 {
+            document["formatVersion"] = 1.into();
+        }
+        let bytes = serde_json::to_vec(&document)?;
         let palette = validate_palette_content(
             &bytes,
             &[
@@ -377,7 +383,7 @@ pub fn theme(path: Option<&Path>) -> (Palette, bool) {
                 ("primary", "surfaceContainerHigh", 3.0),
             ],
         )?;
-        let light = serde_json::from_slice::<serde_json::Value>(&bytes)?["mode"] == "light";
+        let light = document["mode"] == "light";
         Ok((palette, light))
     };
     let (mut palette, light) = read().unwrap_or_else(|_| {
@@ -547,6 +553,25 @@ mod tests {
             palette(Some(&path)).get("background").unwrap(),
             [1, 2, 3, 255]
         );
+        // Nacre's presentation.json shape: `version` instead of `formatVersion`, extra keys, light mode.
+        let mut shell = data.clone();
+        shell.as_object_mut().unwrap().remove("formatVersion");
+        shell["version"] = 1.into();
+        shell["mode"] = "light".into();
+        shell["poster"] = "/x.png".into();
+        std::fs::write(&path, serde_json::to_vec(&shell).unwrap()).unwrap();
+        let (accepted, light) = theme(Some(&path));
+        assert_eq!(accepted.get("background").unwrap(), [1, 2, 3, 255]);
+        assert!(light);
+        shell["version"] = 2.into();
+        std::fs::write(&path, serde_json::to_vec(&shell).unwrap()).unwrap();
+        let (fallback, light) = theme(Some(&path));
+        assert_eq!(
+            fallback.get("background").unwrap(),
+            palette(None).get("background").unwrap(),
+            "an unknown version falls back"
+        );
+        assert!(!light);
         data["colours"]["onSurface"] = data["colours"]["surface"].clone();
         std::fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
         assert_eq!(
