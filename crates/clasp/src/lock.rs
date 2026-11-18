@@ -658,18 +658,12 @@ impl App {
                 // The view is laid out in logical px; the raster is scaled to the output.
                 let scale = self.options.scale;
                 let logical = |px: u32| (px as f32 / scale).round() as u32;
-                let view = output.view.as_mut().ok_or("view unavailable")?;
-                let mut draw = |view: &mut crate::view::View, model| {
-                    let scene = view.render(logical(width), logical(height), model)?;
-                    crate::view::rasterize(&mut *self.renderer, &scene, width, height, scale)
-                };
-                let first = draw(view, model.clone());
-                // Bead fails every frame once a listed font file vanishes: fall back to system fonts for good.
-                if first.is_err() && view.drop_fonts() {
-                    draw(view, model)
-                } else {
-                    first
-                }
+                let scene = output.view.as_mut().ok_or("view unavailable")?.render(
+                    logical(width),
+                    logical(height),
+                    model,
+                )?;
+                crate::view::rasterize(&mut *self.renderer, &scene, width, height, scale)
             },
         ))
         .unwrap_or_else(|_| Err("view rendering failed".into()));

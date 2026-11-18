@@ -9,9 +9,9 @@ publish.workspace = true
 [dependencies]
 accesskit = "=0.25.1"
 accesskit_unix = "=0.24.0"
-bead-core = { git = "https://github.com/nacre-desktop/bead", rev = "91ad606b2c7ad9b462641e771920fc499c71cfd8" }
-bead-render = { git = "https://github.com/nacre-desktop/bead", rev = "91ad606b2c7ad9b462641e771920fc499c71cfd8", default-features = false }
-bead-ui = { git = "https://github.com/nacre-desktop/bead", rev = "91ad606b2c7ad9b462641e771920fc499c71cfd8" }
+bead-core = { git = "https://github.com/nacre-desktop/bead", rev = "a31d4901cea55fdbb3c23859c6ab5baf08bb7c74" }
+bead-render = { git = "https://github.com/nacre-desktop/bead", rev = "a31d4901cea55fdbb3c23859c6ab5baf08bb7c74", default-features = false }
+bead-ui = { git = "https://github.com/nacre-desktop/bead", rev = "a31d4901cea55fdbb3c23859c6ab5baf08bb7c74" }
 libc = "0.2"
 zeroize = "1"
 serde_json = "1"

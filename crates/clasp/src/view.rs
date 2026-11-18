@@ -8,7 +8,7 @@ use std::{
     collections::BTreeMap,
     error::Error,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 const INPUTS: &[(&str, ModelType)] = &[
@@ -59,7 +59,7 @@ pub struct View {
     viewport: (u32, u32),
     greeter: bool,
     /// Bead measures (through its font picker) and draws with exactly these files, none meaning system fonts.
-    font_files: Arc<Mutex<Vec<PathBuf>>>,
+    font_files: Vec<PathBuf>,
 }
 
 /// Reads the lock or greeter UI once; every view is built from this snapshot, so files an
@@ -113,27 +113,22 @@ impl View {
                 ..blank(size.0, size.1)
             },
         )?;
-        let font_files = Arc::new(Mutex::new(font_files));
-        if !font_files.lock().unwrap().is_empty() {
-            let shared = font_files.clone();
-            session.set_font_picker_if_missing(Arc::new(move |_| {
-                shared
-                    .lock()
-                    .map_or_else(|e| e.into_inner().clone(), |f| f.clone())
-            }));
+        if !font_files.is_empty() {
+            let picked = font_files.clone();
+            session.set_font_picker_if_missing(Arc::new(move |_| picked.clone()));
         }
         session.restore_on_start(model);
         session.set_accessibility_label(if greeter { "Login" } else { "Screen locked" });
         session.set_viewport(size.0, size.1);
         let mut scene = session.reload()?;
-        scene.font_files = font_files.lock().unwrap().clone();
+        scene.font_files = font_files.clone();
         session.check_sources()?;
         session.commit(scene.clone());
         // Both views resolve palette roles from the runtime appearance snapshot.
         // The bundled file provides the shared default role set; applying the
         // supplied palette here keeps the lock and greeter on the same path.
         if let Some(mut updated) = session.set_runtime_palette(palette)? {
-            updated.font_files = font_files.lock().unwrap().clone();
+            updated.font_files = font_files.clone();
             session.check_sources()?;
             session.commit(updated.clone());
             scene = updated;
@@ -153,32 +148,7 @@ impl View {
         palette: Palette,
         font_files: Vec<PathBuf>,
     ) -> Result<Self, Box<dyn Error>> {
-        // A file gone since `faces()` ran (an output added later) must not leave this output without a view.
-        match Self::create(
-            package.clone(),
-            palette.clone(),
-            default_model(),
-            false,
-            font_files.clone(),
-        ) {
-            Err(_) if !font_files.is_empty() => {
-                Self::create(package, palette, default_model(), false, Vec::new())
-            }
-            result => result,
-        }
-    }
-
-    /// Forgets the font files for good, so Bead falls back to system fonts; whether there were any.
-    pub fn drop_fonts(&mut self) -> bool {
-        let mut files = self.font_files.lock().unwrap();
-        if files.is_empty() {
-            return false;
-        }
-        files.clear();
-        drop(files);
-        self.scene.font_files.clear();
-        self.session.commit(self.scene.clone());
-        true
+        Self::create(package, palette, default_model(), false, font_files)
     }
 
     pub fn render(
@@ -193,7 +163,7 @@ impl View {
         let model = checked_model(model, self.greeter)?;
         if self.viewport != (width, height) && self.session.set_viewport(width, height) {
             if let Some(mut scene) = self.session.relayout()? {
-                scene.font_files = self.font_files.lock().unwrap().clone();
+                scene.font_files = self.font_files.clone();
                 self.session.check_sources()?;
                 self.session.commit(scene.clone());
                 self.scene = scene;
@@ -201,7 +171,7 @@ impl View {
             self.viewport = (width, height);
         }
         if let Some(mut scene) = self.session.update_model(model)? {
-            scene.font_files = self.font_files.lock().unwrap().clone();
+            scene.font_files = self.font_files.clone();
             self.session.check_sources()?;
             self.session.commit(scene.clone());
             self.scene = scene;
@@ -315,8 +285,8 @@ const SHELL_FACES: [(&str, &str); 2] = [
 ];
 
 /// The files of `wanted` (file, family) in `dir` that are the user's, not group/other-writable, small
-/// and parse as their family, with their bytes. A file that vanishes later is handled by
-/// `View::drop_fonts`. shortcut: Bead reopens the path later, so a swap in
+/// and parse as their family, with their bytes. A file that vanishes later is skipped by Bead (B0344),
+/// which falls back to system fonts when none load. shortcut: Bead reopens the path later, so a swap in
 /// between is not caught; Shell replaces them by rename in the user's own dir, upgrade if that changes.
 fn accepted_faces(dir: &Path, owner: u32, wanted: &[(&str, &str)]) -> Vec<(PathBuf, Vec<u8>)> {
     use std::io::Read;
@@ -909,7 +879,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vanished_font_file_falls_back_to_system_fonts() {
+    fn a_vanished_font_file_still_draws() {
         let Some((bytes, _)) = system_font() else {
             return;
         };
@@ -931,10 +901,8 @@ mod tests {
         };
         draw(&mut view, "01").unwrap();
         std::fs::remove_file(&path).unwrap();
-        assert!(draw(&mut view, "02").is_err());
-        assert!(view.drop_fonts());
+        // A failed frame would turn the output unhealthy and refuse unlock.
         draw(&mut view, "02").unwrap();
-        assert!(!view.drop_fonts());
     }
 
     #[test]
@@ -950,10 +918,6 @@ mod tests {
             let scene = view.render(400, 300, default_model())?;
             rasterize(&mut *renderer, &scene, 400, 300, 1.)
         };
-        // The lock's paint retries once without font files, as lock.rs does.
-        if draw(&mut view).is_err() {
-            assert!(view.drop_fonts());
-            draw(&mut view).unwrap();
-        }
+        draw(&mut view).unwrap();
     }
 }
