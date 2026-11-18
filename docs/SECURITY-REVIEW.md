@@ -141,6 +141,7 @@ Dependency audit (cargo-audit 0.23.0): 0 vulnerabilities, 4 unmaintained warning
 - An output added while locked after a Clasp upgrade used to re-read the new UI files: closed by C0041 4ffc401 (the lock loads its UI once, Bead `UiPackage`).
 - PAM modules and `unix_chkpwd` may keep their own copies of the password;
   Clasp cannot wipe memory it hands to libpam (DESIGN section 3).
+- The lock parses two font files from the user's `$XDG_DATA_HOME/nacre/fonts` (fontdb/ttf-parser, then Bead): regular files owned by the user, not group/other-writable, at most 4 MiB, parsed for the expected family; any failure falls back to system fonts, never an unhealthy lock. Bead reopens the path by name, so a swap between check and use is not caught (the directory is the user's own). A font file that vanishes while locked makes a frame fail once; the view then drops its font files and draws with system fonts, so the lock never turns unhealthy.
 - Not fuzzed: xkb keymaps and Wayland events (compositor-trusted), PNG/JPEG
   decoding (bounded by `image` limits; the lock decodes off the auth path).
 - Physical seat only: the new submit-time PAM start on real hardware, the

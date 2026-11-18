@@ -80,7 +80,7 @@ struct App {
     renderer: Box<dyn Renderer>,
     palette: bead_render::Palette,
     light: bool,
-    faces: (String, String, f64),
+    faces: ((String, String, f64), Vec<std::path::PathBuf>),
     // None when the UI failed to load: views then fail as before and the lock never turns healthy.
     package: Option<std::sync::Arc<bead_ui::UiPackage>>,
     secret: SecretBuffer,
@@ -246,7 +246,12 @@ impl App {
             lock,
             size: (0, 0),
             view: std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                View::new(self.package.clone()?, self.palette.clone()).ok()
+                View::lock(
+                    self.package.clone()?,
+                    self.palette.clone(),
+                    self.faces.1.clone(),
+                )
+                .ok()
             }))
             .ok()
             .flatten(),
@@ -634,9 +639,9 @@ impl App {
             ("grow".into(), Value::Number(f64::from(self.motion[0]))),
             ("seed".into(), Value::Number(f64::from(self.motion[1]))),
             ("shake".into(), Value::Number(f64::from(self.motion[2]))),
-            ("family".into(), Value::Text(self.faces.0.clone())),
-            ("display".into(), Value::Text(self.faces.1.clone())),
-            ("display_weight".into(), Value::Number(self.faces.2)),
+            ("family".into(), Value::Text(self.faces.0.0.clone())),
+            ("display".into(), Value::Text(self.faces.0.1.clone())),
+            ("display_weight".into(), Value::Number(self.faces.0.2)),
             ("caps".into(), Value::Bool(caps)),
             ("layout".into(), Value::Text(layout.clone())),
             (
@@ -653,12 +658,18 @@ impl App {
                 // The view is laid out in logical px; the raster is scaled to the output.
                 let scale = self.options.scale;
                 let logical = |px: u32| (px as f32 / scale).round() as u32;
-                let scene = output.view.as_mut().ok_or("view unavailable")?.render(
-                    logical(width),
-                    logical(height),
-                    model,
-                )?;
-                crate::view::rasterize(&mut *self.renderer, &scene, width, height, scale)
+                let view = output.view.as_mut().ok_or("view unavailable")?;
+                let mut draw = |view: &mut crate::view::View, model| {
+                    let scene = view.render(logical(width), logical(height), model)?;
+                    crate::view::rasterize(&mut *self.renderer, &scene, width, height, scale)
+                };
+                let first = draw(view, model.clone());
+                // Bead fails every frame once a listed font file vanishes: fall back to system fonts for good.
+                if first.is_err() && view.drop_fonts() {
+                    draw(view, model)
+                } else {
+                    first
+                }
             },
         ))
         .unwrap_or_else(|_| Err("view rendering failed".into()));
@@ -1108,8 +1119,8 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> 
         }
     }
 }
-/// The field follows the pointer to the output it enters. Only a keyboard focus change
-/// clears the secret, so what was typed stays.
+/// The field follows the pointer to the output it enters. Only a keyboard focus change clears
+/// the secret, but niri moves keyboard focus with the pointer, so crossing outputs clears it.
 impl smithay_client_toolkit::dispatch2::Dispatch2<wl_pointer::WlPointer, App> for NativePointer {
     fn event(
         &self,

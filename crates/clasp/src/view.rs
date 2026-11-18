@@ -4,7 +4,12 @@ use crate::appearance::Backdrop;
 use bead_core::Value;
 use bead_render::{Damage, Palette, PixelFormat, Rect, Renderer, Scene, ShmTarget};
 use bead_ui::{Session, UiPackage};
-use std::{collections::BTreeMap, error::Error, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 const INPUTS: &[(&str, ModelType)] = &[
     ("hour", ModelType::Text),
@@ -53,6 +58,8 @@ pub struct View {
     scene: Scene,
     viewport: (u32, u32),
     greeter: bool,
+    /// Bead measures (through its font picker) and draws with exactly these files, none meaning system fonts.
+    font_files: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 /// Reads the lock or greeter UI once; every view is built from this snapshot, so files an
@@ -68,7 +75,7 @@ pub fn package(root: &Path, greeter: bool) -> Result<Arc<UiPackage>, Box<dyn Err
 
 impl View {
     pub fn new(package: Arc<UiPackage>, palette: Palette) -> Result<Self, Box<dyn Error>> {
-        Self::create(package, palette, default_model(), false)
+        Self::create(package, palette, default_model(), false, Vec::new())
     }
 
     pub fn greeter(package: Arc<UiPackage>, palette: Palette) -> Result<Self, Box<dyn Error>> {
@@ -80,7 +87,7 @@ impl View {
         model.insert("session_list".into(), Value::Text(String::new()));
         model.insert("picker".into(), Value::Bool(false));
         model.insert("focus".into(), Value::Number(4.));
-        Self::create(package, palette, model, true)
+        Self::create(package, palette, model, true, Vec::new())
     }
 
     fn create(
@@ -88,6 +95,7 @@ impl View {
         palette: Palette,
         model: BTreeMap<String, Value>,
         greeter: bool,
+        font_files: Vec<PathBuf>,
     ) -> Result<Self, Box<dyn Error>> {
         bead_ui::plugins::configure(
             package.root(),
@@ -98,17 +106,34 @@ impl View {
             },
         );
         let size = (1200, 800);
-        let mut session = Session::from_package(package, blank(size.0, size.1))?;
+        let mut session = Session::from_package(
+            package,
+            Scene {
+                font_files: font_files.clone(),
+                ..blank(size.0, size.1)
+            },
+        )?;
+        let font_files = Arc::new(Mutex::new(font_files));
+        if !font_files.lock().unwrap().is_empty() {
+            let shared = font_files.clone();
+            session.set_font_picker_if_missing(Arc::new(move |_| {
+                shared
+                    .lock()
+                    .map_or_else(|e| e.into_inner().clone(), |f| f.clone())
+            }));
+        }
         session.restore_on_start(model);
         session.set_accessibility_label(if greeter { "Login" } else { "Screen locked" });
         session.set_viewport(size.0, size.1);
         let mut scene = session.reload()?;
+        scene.font_files = font_files.lock().unwrap().clone();
         session.check_sources()?;
         session.commit(scene.clone());
         // Both views resolve palette roles from the runtime appearance snapshot.
         // The bundled file provides the shared default role set; applying the
         // supplied palette here keeps the lock and greeter on the same path.
-        if let Some(updated) = session.set_runtime_palette(palette)? {
+        if let Some(mut updated) = session.set_runtime_palette(palette)? {
+            updated.font_files = font_files.lock().unwrap().clone();
             session.check_sources()?;
             session.commit(updated.clone());
             scene = updated;
@@ -118,7 +143,42 @@ impl View {
             scene,
             viewport: size,
             greeter,
+            font_files,
         })
+    }
+
+    /// The lock view: Bead measures and draws text with exactly these font files (see `faces`).
+    pub fn lock(
+        package: Arc<UiPackage>,
+        palette: Palette,
+        font_files: Vec<PathBuf>,
+    ) -> Result<Self, Box<dyn Error>> {
+        // A file gone since `faces()` ran (an output added later) must not leave this output without a view.
+        match Self::create(
+            package.clone(),
+            palette.clone(),
+            default_model(),
+            false,
+            font_files.clone(),
+        ) {
+            Err(_) if !font_files.is_empty() => {
+                Self::create(package, palette, default_model(), false, Vec::new())
+            }
+            result => result,
+        }
+    }
+
+    /// Forgets the font files for good, so Bead falls back to system fonts; whether there were any.
+    pub fn drop_fonts(&mut self) -> bool {
+        let mut files = self.font_files.lock().unwrap();
+        if files.is_empty() {
+            return false;
+        }
+        files.clear();
+        drop(files);
+        self.scene.font_files.clear();
+        self.session.commit(self.scene.clone());
+        true
     }
 
     pub fn render(
@@ -132,14 +192,16 @@ impl View {
         }
         let model = checked_model(model, self.greeter)?;
         if self.viewport != (width, height) && self.session.set_viewport(width, height) {
-            if let Some(scene) = self.session.relayout()? {
+            if let Some(mut scene) = self.session.relayout()? {
+                scene.font_files = self.font_files.lock().unwrap().clone();
                 self.session.check_sources()?;
                 self.session.commit(scene.clone());
                 self.scene = scene;
             }
             self.viewport = (width, height);
         }
-        if let Some(scene) = self.session.update_model(model)? {
+        if let Some(mut scene) = self.session.update_model(model)? {
+            scene.font_files = self.font_files.lock().unwrap().clone();
             self.session.check_sources()?;
             self.session.commit(scene.clone());
             self.scene = scene;
@@ -178,6 +240,7 @@ pub fn blank(width: u32, height: u32) -> Scene {
         font_files: Vec::new(),
         input_islands: None,
         key_repeat: None,
+        palette_at_rest: false,
         width: width as f32,
         slide: None,
         primitives: Vec::new(),
@@ -245,22 +308,108 @@ pub fn compose(
     }
 }
 
-/// The lock's faces (text, clock, clock weight): Commissioner Display for the clock and
-/// Commissioner for text once installed, else Clasp's own family. This is the one place the
-/// fallback lives; Bead draws a family it cannot find in its generic face, so the choice is made here.
-pub fn faces() -> (String, String, f64) {
+/// Shell's two faces, written to its own data dir; not Fontconfig fonts, so they are loaded by path.
+const SHELL_FACES: [(&str, &str); 2] = [
+    ("Commissioner.ttf", "Commissioner"),
+    ("Commissioner-Display.ttf", "Commissioner Display"),
+];
+
+/// The files of `wanted` (file, family) in `dir` that are the user's, not group/other-writable, small
+/// and parse as their family, with their bytes. A file that vanishes later is handled by
+/// `View::drop_fonts`. shortcut: Bead reopens the path later, so a swap in
+/// between is not caught; Shell replaces them by rename in the user's own dir, upgrade if that changes.
+fn accepted_faces(dir: &Path, owner: u32, wanted: &[(&str, &str)]) -> Vec<(PathBuf, Vec<u8>)> {
+    use std::io::Read;
+    let mut accepted = Vec::new();
+    for (file, family) in wanted {
+        let path = dir.join(file);
+        let Ok(name) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+            continue;
+        };
+        let Ok((file, _)) =
+            crate::appearance::owned_file(libc::AT_FDCWD, &name, 4 * 1024 * 1024, owner)
+        else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if file.take(4 * 1024 * 1024).read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        let mut probe = fontdb::Database::new();
+        probe.load_font_data(bytes.clone());
+        if probe
+            .faces()
+            .any(|f| f.families.iter().any(|(name, _)| name == family))
+        {
+            accepted.push((path, bytes));
+        }
+    }
+    accepted
+}
+
+/// The lock's faces (text, clock, clock weight) and the font files Bead must load for them:
+/// Commissioner Display for the clock and Commissioner for text, from Shell's data dir or the
+/// system, else Clasp's own family. This is the one place the fallback lives; Bead draws a family
+/// it cannot find in its generic face, so the choice is made here. Bead given files ignores the
+/// system fonts, so files are used only with the text face present.
+pub fn faces() -> ((String, String, f64), Vec<PathBuf>) {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            let home = PathBuf::from(std::env::var_os("HOME")?);
+            home.is_absolute().then(|| home.join(".local/share"))
+        });
+    let owner = unsafe { libc::getuid() };
+    let shell = data.map_or_else(Vec::new, |d| {
+        accepted_faces(&d.join("nacre/fonts"), owner, &SHELL_FACES)
+    });
+    faces_from(shell)
+}
+
+/// System families the lock still draws once Bead is given font files: the icon font of
+/// `ui/tokens.luau` and a Latin fallback for glyphs Commissioner lacks.
+const SYSTEM_FACES: [&str; 2] = ["Material Symbols Rounded", "IBM Plex Sans"];
+
+fn faces_from(shell: Vec<(PathBuf, Vec<u8>)>) -> ((String, String, f64), Vec<PathBuf>) {
     let mut fonts = fontdb::Database::new();
-    fonts.load_system_fonts();
+    let mut files = Vec::new();
+    // Bead given files sees only those, so they count only with the text face; else it sees the system's.
+    if shell
+        .first()
+        .is_some_and(|(p, _)| p.ends_with(SHELL_FACES[0].0))
+    {
+        for (path, bytes) in shell {
+            fonts.load_font_data(bytes);
+            files.push(path);
+        }
+        let mut system = fontdb::Database::new();
+        system.load_system_fonts();
+        for family in SYSTEM_FACES {
+            let query = fontdb::Query {
+                families: &[fontdb::Family::Name(family)],
+                ..Default::default()
+            };
+            if let Some(face) = system.query(&query).and_then(|id| system.face(id))
+                && let fontdb::Source::File(path) = &face.source
+            {
+                files.push(path.clone());
+            }
+        }
+    } else {
+        fonts.load_system_fonts();
+    }
     let has = |name: &str| {
         fonts
             .faces()
             .any(|face| face.families.iter().any(|(family, _)| family == name))
     };
-    match (has("Commissioner Display"), has("Commissioner")) {
+    let faces = match (has("Commissioner Display"), has("Commissioner")) {
         (true, true) => ("Commissioner".into(), "Commissioner Display".into(), 300.),
         (_, true) => ("Commissioner".into(), "Commissioner".into(), 300.),
         _ => ("IBM Plex Sans".into(), "IBM Plex Sans".into(), 400.),
-    }
+    };
+    (faces, files)
 }
 
 /// Whether Fontconfig can resolve at least one parseable system font face.
@@ -701,5 +850,110 @@ mod tests {
         let mut view = View::new(pkg, crate::appearance::palette(None)).unwrap();
         let scene = view.render(1280, 960, default_model()).unwrap();
         assert!(!scene.primitives.is_empty());
+    }
+
+    /// A real font file from the system, standing in for Commissioner (which is not committed).
+    fn system_font() -> Option<(Vec<u8>, String)> {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        db.faces().find_map(|face| match &face.source {
+            fontdb::Source::File(path) => {
+                Some((std::fs::read(path).ok()?, face.families.first()?.0.clone()))
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn shell_faces_are_taken_only_when_owned_safe_and_the_expected_family() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some((bytes, family)) = system_font() else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("clasp-faces-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let owner = unsafe { libc::getuid() };
+        let wanted = [("a.ttf", family.as_str()), ("b.ttf", "No Such Family")];
+        let pick = |wanted: &[(&str, &str)]| {
+            accepted_faces(&dir, owner, wanted)
+                .into_iter()
+                .map(|(path, _)| path.file_name().unwrap().to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(pick(&wanted).is_empty(), "missing files");
+        std::fs::write(dir.join("a.ttf"), &bytes).unwrap();
+        std::fs::write(dir.join("b.ttf"), &bytes).unwrap();
+        assert_eq!(pick(&wanted), ["a.ttf"], "wrong family is refused");
+        std::fs::set_permissions(dir.join("a.ttf"), std::fs::Permissions::from_mode(0o664))
+            .unwrap();
+        assert!(pick(&wanted).is_empty(), "group-writable is refused");
+        std::fs::set_permissions(dir.join("a.ttf"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        assert!(
+            accepted_faces(&dir, owner + 1, &wanted).is_empty(),
+            "foreign owner"
+        );
+        std::fs::write(dir.join("a.ttf"), b"not a font at all").unwrap();
+        assert!(pick(&wanted).is_empty(), "garbage bytes");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn faces_fall_back_without_the_text_face() {
+        let (faces, files) = faces_from(Vec::new());
+        assert!(files.is_empty());
+        assert!(!faces.0.is_empty());
+        // The display face alone is never handed to Bead: it would hide every system font.
+        let alone = vec![(PathBuf::from("/x/Commissioner-Display.ttf"), Vec::new())];
+        assert!(faces_from(alone).1.is_empty());
+    }
+
+    #[test]
+    fn a_vanished_font_file_falls_back_to_system_fonts() {
+        let Some((bytes, _)) = system_font() else {
+            return;
+        };
+        let path = std::env::temp_dir().join(format!("clasp-vanish-{}.ttf", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let mut view = View::lock(
+            package(&crate::ui_root(), false).unwrap(),
+            crate::appearance::palette(None),
+            vec![path.clone()],
+        )
+        .unwrap();
+        // A fresh renderer per draw: a long-lived one keeps its font system until a resource changes.
+        let draw = |view: &mut View, minute: &str| -> Result<Vec<u8>, Box<dyn Error>> {
+            let mut renderer = bead_render::renderer(bead_render::RendererKind::Cpu)?;
+            let mut model = default_model();
+            model.insert("minute".into(), Value::Text(minute.into()));
+            let scene = view.render(400, 300, model)?;
+            rasterize(&mut *renderer, &scene, 400, 300, 1.)
+        };
+        draw(&mut view, "01").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(draw(&mut view, "02").is_err());
+        assert!(view.drop_fonts());
+        draw(&mut view, "02").unwrap();
+        assert!(!view.drop_fonts());
+    }
+
+    #[test]
+    fn a_view_made_with_a_missing_font_file_still_draws() {
+        let mut view = View::lock(
+            package(&crate::ui_root(), false).unwrap(),
+            crate::appearance::palette(None),
+            vec![std::env::temp_dir().join("clasp-no-such-font.ttf")],
+        )
+        .unwrap();
+        let draw = |view: &mut View| -> Result<Vec<u8>, Box<dyn Error>> {
+            let mut renderer = bead_render::renderer(bead_render::RendererKind::Cpu)?;
+            let scene = view.render(400, 300, default_model())?;
+            rasterize(&mut *renderer, &scene, 400, 300, 1.)
+        };
+        // The lock's paint retries once without font files, as lock.rs does.
+        if draw(&mut view).is_err() {
+            assert!(view.drop_fonts());
+            draw(&mut view).unwrap();
+        }
     }
 }

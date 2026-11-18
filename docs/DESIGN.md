@@ -151,6 +151,7 @@ Caps chip, and a signal-rim shake with "knots" on a wrong password; a second out
 The offset Commissioner clock, veil and bottom-right icon pills come from `ui/main.luau`; colours are token keys only,
 with one legacy table in `appearance.rs`. The field follows the pointer; Ctrl+Backspace clears. Animations count as `moving`
 in `tick()` and the 2 s message end is a `next_wakeup()` deadline, so idle stays at 0.03 wakeups/s. The greeter keeps its look.
+The lock loads Shell's Commissioner faces by path from `$XDG_DATA_HOME/nacre/fonts` (owner, mode and size checked, parsed for the family), with the system faces and then IBM Plex as fallback; the greeter does not. The pearl is Shell's recipe (`ui/pearl.luau`).
 
 ### Lock lifecycle
 

@@ -204,7 +204,7 @@ pub(crate) fn read_export_file(
 
 /// A regular file of `owner` below `dirfd` (`AT_FDCWD` for a path), opened without
 /// following links, not group/other-writable and at most `limit` bytes, with its size.
-fn owned_file(
+pub(crate) fn owned_file(
     dirfd: i32,
     name: &std::ffi::CStr,
     limit: u64,
@@ -334,7 +334,7 @@ pub fn palette(path: Option<&Path>) -> Palette {
 }
 
 /// The lock's palette and whether its `mode` is light. v6 token keys an older palette lacks
-/// come from a legacy role or a literal: this one table is all to delete once Shell exports them.
+/// come from a legacy role or a literal: this one table is all to delete once no supported Shell export lacks them.
 const V6_FALLBACK: &[(&str, &str)] = &[
     ("ink", "onSurface"),
     ("ink2", "onSurfaceVariant"),
@@ -628,5 +628,16 @@ mod tests {
             1,
         );
         assert!(validate_export_palette(duplicate_role.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_138_role_palette_validates() {
+        let bytes = include_bytes!("../../../assets/palette.json");
+        let roles = serde_json::from_slice::<serde_json::Value>(bytes).unwrap()["colours"]
+            .as_object()
+            .unwrap()
+            .len();
+        assert!(roles >= 138);
+        validate_export_palette(bytes).unwrap();
     }
 }
