@@ -421,6 +421,7 @@ fn contrast(a: [u8; 4], b: [u8; 4]) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+#[derive(Clone)]
 pub struct Wallpaper {
     pub sharp: Arc<RgbaImage>,
     pub blurred: Arc<RgbaImage>,
@@ -481,6 +482,22 @@ pub struct Backdrop {
     sharp: RgbaImage,
     blurred: RgbaImage,
 }
+/// One output's veiled backdrop, built on its own thread so the loop keeps serving keys and frames;
+/// `wake` runs after the send.
+pub fn backdrop(
+    wallpaper: &Wallpaper,
+    (width, height): (u32, u32),
+    light: bool,
+    wake: impl FnOnce() + Send + 'static,
+) -> Receiver<Backdrop> {
+    let (tx, rx) = mpsc::channel();
+    let wallpaper = wallpaper.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(Backdrop::new(&wallpaper, width, height).veiled(light));
+        wake();
+    });
+    rx
+}
 impl Backdrop {
     pub fn new(wallpaper: &Wallpaper, width: u32, height: u32) -> Self {
         let fit = |image: &RgbaImage| {
@@ -521,18 +538,12 @@ impl Backdrop {
     pub fn size(&self) -> (u32, u32) {
         self.sharp.dimensions()
     }
-    /// Blends into `pixels`, which start at byte `at` of a frame of this size.
-    pub fn paint(&self, pixels: &mut [u8], at: usize, amount: f32, reveal: f32) {
-        let mix = (amount.clamp(0., 1.) * 255.) as u16;
-        // Bead CPU target uses premultiplied RGBA; both wallpapers are opaque.
-        for ((out, a), b) in pixels
-            .iter_mut()
-            .zip(&self.blurred.as_raw()[at..])
-            .zip(&self.sharp.as_raw()[at..])
-        {
-            let color = ((u16::from(*a) * (255 - mix) + u16::from(*b) * mix) / 255) as f32;
-            *out = (f32::from(*out) * (1. - reveal) + color * reveal) as u8;
-        }
+    /// The blurred and sharp bytes of `len` from byte `at` of a frame of this size.
+    pub fn rows(&self, at: usize, len: usize) -> (&[u8], &[u8]) {
+        (
+            &self.blurred.as_raw()[at..at + len],
+            &self.sharp.as_raw()[at..at + len],
+        )
     }
 }
 

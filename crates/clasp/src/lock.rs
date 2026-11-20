@@ -76,6 +76,8 @@ struct Output {
     fractional: Option<(WpFractionalScaleV1, WpViewport)>,
     view: Option<View>,
     backdrop: Option<Backdrop>,
+    /// The backdrop being built off the loop, with the buffer size it is for.
+    building: Option<((u32, u32), Receiver<Backdrop>)>,
     overlay: crate::view::Overlay,
     /// Each buffer with what changed since it was last drawn.
     buffers: Vec<(Buffer, Damage)>,
@@ -305,6 +307,7 @@ impl App {
             .ok()
             .flatten(),
             backdrop: None,
+            building: None,
             overlay: Default::default(),
             buffers: Vec::new(),
             pending_frame: false,
@@ -486,6 +489,17 @@ impl App {
             self.wallpaper = wallpaper;
             self.dirty();
         }
+        for output in &mut self.surfaces {
+            if let Some(backdrop) = output
+                .building
+                .as_ref()
+                .and_then(|(_, rx)| rx.try_recv().ok())
+            {
+                output.backdrop = Some(backdrop);
+                output.building = None;
+                output.dirty = true;
+            }
+        }
         let now = Instant::now();
         let mut delta = now.duration_since(self.last_tick).as_secs_f32();
         if !self.moving {
@@ -495,7 +509,13 @@ impl App {
         self.last_tick = now;
         let duration = appearance::motion_token("transitionSeconds");
         let reveal = self.reveal;
-        if self.wallpaper.is_some() {
+        // The heads fade in together, once each has its backdrop.
+        if self.wallpaper.is_some()
+            && self
+                .surfaces
+                .iter()
+                .all(|s| s.size.0 == 0 || s.backdrop.is_some())
+        {
             self.reveal = if self.options.reduced_motion {
                 1.
             } else {
@@ -678,13 +698,27 @@ impl App {
             }
             slot => slot?,
         };
-        if let Some(wallpaper) = &self.wallpaper
-            && output
+        // Until the backdrop for this size is built the output shows the background alone.
+        if let Some(wallpaper) = &self.wallpaper {
+            if output
                 .backdrop
                 .as_ref()
-                .is_none_or(|b| b.size() != (width, height))
-        {
-            output.backdrop = Some(Backdrop::new(wallpaper, width, height).veiled(self.light));
+                .is_some_and(|b| b.size() != (width, height))
+            {
+                output.backdrop = None;
+            }
+            if output.backdrop.is_none()
+                && output
+                    .building
+                    .as_ref()
+                    .is_none_or(|(size, _)| *size != (width, height))
+            {
+                let wake = self.wake.clone();
+                let rx = appearance::backdrop(wallpaper, (width, height), self.light, move || {
+                    wake.ping()
+                });
+                output.building = Some(((width, height), rx));
+            }
         }
         let blend = output
             .backdrop

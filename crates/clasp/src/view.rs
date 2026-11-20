@@ -306,8 +306,8 @@ pub fn age<T>(buffers: &mut [(T, Damage)], slot: usize, changed: &[Damage]) -> D
     std::mem::replace(&mut buffers[slot].1, Damage::full(0, 0))
 }
 
-/// Fills `rect` of an Xrgb8888 `canvas` `width` px wide: background, then the backdrop at
-/// (sharpness, reveal), then the rasterized `overlay` of the same size on top.
+/// Fills `rect` of an Xrgb8888 `canvas` `width` px wide in one pass: the backdrop at
+/// (sharpness, reveal) over the background, then the rasterized `overlay` of the same size on top.
 pub fn compose(
     canvas: &mut [u8],
     width: u32,
@@ -316,34 +316,66 @@ pub fn compose(
     backdrop: Option<(&Backdrop, f32, f32)>,
     overlay: Option<&[u8]>,
 ) {
+    // Both wallpapers are opaque; the lerps are the old f32 ones in integers (within 1 of them).
+    let (mix, reveal) = backdrop.map_or((0, 0), |(_, sharp, reveal)| {
+        (
+            (sharp.clamp(0., 1.) * 255.) as u32,
+            (reveal.clamp(0., 1.) * 255. + 0.5) as u32,
+        )
+    });
+    let len = rect.w as usize * 4;
     for y in rect.y..rect.y + rect.h {
         let start = (y as usize * width as usize + rect.x as usize) * 4;
-        let span = start..start + rect.w as usize * 4;
-        let row = &mut canvas[span.clone()];
-        for pixel in row.as_chunks_mut::<4>().0 {
-            pixel.copy_from_slice(&background);
+        let span = start..start + len;
+        let row = canvas[span.clone()].as_chunks_mut::<4>().0;
+        let front = overlay.map(|o| o[span].as_chunks::<4>().0);
+        match backdrop {
+            Some((b, ..)) if reveal > 0 => {
+                let (blurred, sharp) = b.rows(start, len);
+                let (blurred, sharp) = (blurred.as_chunks::<4>().0, sharp.as_chunks::<4>().0);
+                if reveal == 255 && mix == 0 {
+                    pixels(row, front, |i| {
+                        [blurred[i][0], blurred[i][1], blurred[i][2]]
+                    });
+                } else if reveal == 255 && mix == 255 {
+                    pixels(row, front, |i| [sharp[i][0], sharp[i][1], sharp[i][2]]);
+                } else {
+                    pixels(row, front, |i| {
+                        std::array::from_fn(|c| {
+                            let color = (u32::from(blurred[i][c]) * (255 - mix)
+                                + u32::from(sharp[i][c]) * mix)
+                                / 255;
+                            ((u32::from(background[c]) * (255 - reveal) + color * reveal) / 255)
+                                as u8
+                        })
+                    });
+                }
+            }
+            _ => pixels(row, front, |_| {
+                [background[0], background[1], background[2]]
+            }),
         }
-        if let Some((backdrop, sharp, reveal)) = backdrop {
-            backdrop.paint(row, start, sharp, reveal);
-        }
-        if let Some(overlay) = overlay {
-            for (out, front) in row
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(overlay[span].as_chunks::<4>().0)
-            {
-                let alpha = u16::from(front[3]);
-                for c in 0..3 {
-                    out[c] = (u16::from(front[c]) + u16::from(out[c]) * (255 - alpha) / 255)
-                        .min(255) as u8;
+    }
+}
+
+/// Writes `base(i)` over the overlay pixel `i` of `front` to Xrgb8888 `row`.
+#[inline(always)]
+fn pixels(row: &mut [[u8; 4]], front: Option<&[[u8; 4]]>, base: impl Fn(usize) -> [u8; 3]) {
+    for (i, out) in row.iter_mut().enumerate() {
+        let mut c = base(i);
+        if let Some([r, g, b, alpha]) = front.map(|f| f[i]) {
+            match alpha {
+                0 => (),
+                255 => c = [r, g, b],
+                alpha => {
+                    for (c, front) in c.iter_mut().zip([r, g, b]) {
+                        *c = (u16::from(front) + u16::from(*c) * (255 - u16::from(alpha)) / 255)
+                            .min(255) as u8;
+                    }
                 }
             }
         }
-        for pixel in row.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-            pixel[3] = 255;
-        }
+        *out = [c[2], c[1], c[0], 255];
     }
 }
 
@@ -873,6 +905,85 @@ mod tests {
             (before.x, before.y, before.w, before.h),
             (after.x, after.y, after.w, after.h)
         );
+    }
+
+    #[test]
+    fn compose_matches_the_float_blend() {
+        // The old four-pass float compose (ff33c1f), as the reference for the integer one.
+        let old =
+            |canvas: &mut [u8], b: &Backdrop, bg: [u8; 4], sharp: f32, reveal: f32, over: &[u8]| {
+                let mix = (sharp.clamp(0., 1.) * 255.) as u16;
+                for (i, px) in canvas.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    px.copy_from_slice(&bg);
+                    let (blurred, sharp) = b.rows(i * 4, 4);
+                    for c in 0..4 {
+                        let color = ((u16::from(blurred[c]) * (255 - mix)
+                            + u16::from(sharp[c]) * mix)
+                            / 255) as f32;
+                        px[c] = (f32::from(px[c]) * (1. - reveal) + color * reveal) as u8;
+                    }
+                    let o = &over[i * 4..i * 4 + 4];
+                    let alpha = u16::from(o[3]);
+                    for c in 0..3 {
+                        px[c] = (u16::from(o[c]) + u16::from(px[c]) * (255 - alpha) / 255).min(255)
+                            as u8;
+                    }
+                    px.swap(0, 2);
+                    px[3] = 255;
+                }
+            };
+        let picture = |k: u32| {
+            Arc::new(image::RgbaImage::from_fn(97, 61, |x, y| {
+                image::Rgba([(x * k) as u8, (y * 5) as u8, ((x ^ y) * k) as u8, 255])
+            }))
+        };
+        let wallpaper = crate::appearance::Wallpaper {
+            sharp: picture(3),
+            blurred: picture(7),
+        };
+        let (w, h) = (130u32, 70u32);
+        let backdrop = Backdrop::new(&wallpaper, w, h).veiled(false);
+        // Premultiplied, as Bead rasterizes: alpha 0, 255 and between, colour never above alpha.
+        let mut over: Vec<u8> = (0..w * h * 4)
+            .map(|i| (i.wrapping_mul(2654435761) >> 24) as u8)
+            .collect();
+        for (i, px) in over.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[3] = [0, 255, px[3]][i / 9 % 3];
+            let alpha = px[3];
+            px[..3].iter_mut().for_each(|c| *c = (*c).min(alpha));
+        }
+        let bg = [16, 18, 24, 255];
+        for (sharp, reveal, exact) in [
+            (0., 1., true),
+            (1., 1., true),
+            (0., 0., true),
+            (0.5, 1., true),
+            (0., 0.3, false),
+            (0.5, 0.77, false),
+            (1., 0.999, false),
+        ] {
+            let mut expected = vec![0; (w * h * 4) as usize];
+            old(&mut expected, &backdrop, bg, sharp, reveal, &over);
+            let mut got = vec![0; expected.len()];
+            compose(
+                &mut got,
+                w,
+                Damage::full(w, h),
+                bg,
+                Some((&backdrop, sharp, reveal)),
+                Some(&over),
+            );
+            let delta = got
+                .iter()
+                .zip(&expected)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(
+                delta <= u8::from(!exact),
+                "sharp {sharp} reveal {reveal}: delta {delta}"
+            );
+        }
     }
 
     #[test]

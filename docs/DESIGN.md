@@ -156,6 +156,8 @@ The lock loads Shell's Commissioner faces by path from `$XDG_DATA_HOME/nacre/fon
 Each lock surface draws at its output's pixel size (C0048): with `wp_fractional_scale_v1` and `wp_viewporter` the buffer is round(logical × n/120) and the viewport destination the logical size, else the integer `wl_surface` scale goes through `set_buffer_scale`, else scale 1; `--scale` is only a UI zoom on top, the first frame never waits for a scale event, and a buffer past the allocation bound or failing to allocate falls back to scale 1.
 Each output redraws only what changed (C0050): it keeps its overlay and a Bead `FrameDamage` tracker, Bead rasterizes only the damaged rects, the frame is composed there (in full when the sharpen or reveal blend moves, on a new size or scale, a configure or a failed frame) into a released shm buffer that also repaints what it missed (buffer age), and `damage_buffer` names only those rects; an output with no change is not committed and asks for no frame callback.
 
+Each output's backdrop (wallpaper fitted to its buffer, veil baked in) is built on a short-lived thread when the wallpaper arrives or the buffer size changes; until it lands the output shows the background alone, the heads fade in together once all have one (C0052), and `compose` is one integer pass per pixel into the BGRX buffer.
+
 ### Lock lifecycle
 
 Clasp requests `ext-session-lock-v1`, immediately prepares an opaque surface per
