@@ -76,6 +76,8 @@ generated arguments in `sessions::tests::generated_arguments_survive_posix_shell
 
 ## End-to-end PAM check (C0020)
 
+Since C0051 the packaged policy sets the fail delay to 0.5 s (`pam_faildelay`, owner-approved 2026-11-20; was pam_unix's 2 s, random 1-3 s). Guessing at the lock is still physical-access only; Clasp's 1 s Enter hold stays.
+
 2026-11-13 · Disposable dev-1 Arch VM: pam 1.7.3, systemd 262.2, nacre-niri r3082 (uwsm) on tty1,
 hypridle Profile A, `clasp-0.1.0.r39.gaa901698-1` built from aa90169. The tally file was created by
 one failed root-side `login`, then reset. Locked with `loginctl lock-session`, keys sent by QEMU,

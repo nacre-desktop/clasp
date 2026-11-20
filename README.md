@@ -65,7 +65,7 @@ greetd `config.toml` line, and the hypridle or swayidle hooks.
 
 ```sh
 # PAM policy for the lock (once, as root):
-printf '%s\n' 'auth required pam_unix.so' 'account required pam_unix.so' | sudo tee /etc/pam.d/clasp-lock
+printf '%s\n' 'auth optional pam_faildelay.so delay=500000' 'auth required pam_unix.so nodelay' 'account required pam_unix.so' | sudo tee /etc/pam.d/clasp-lock
 
 # Lock now, and return when the screen is really locked:
 clasp lock --wait-ready --wallpaper ~/Pictures/wall.png --palette palette.json

@@ -1,5 +1,7 @@
 #%PAM-1.0
 # Clasp lock screen: re-authenticate the logged-in user. No session stage.
 # Unprivileged pam_unix logs "account: setuid failed" on Arch; the check still passes (docs/M3.md).
-auth     required  pam_unix.so
+# nodelay drops pam_unix's 2 s fail delay (PAM randomises it to 1-3 s); pam_faildelay asks for 0.5 s (0.25-0.75 s); PAM uses the largest any module asks for.
+auth     optional  pam_faildelay.so delay=500000
+auth     required  pam_unix.so nodelay
 account  required  pam_unix.so

@@ -19,12 +19,13 @@ same-user child. It refuses to use Linux-PAM's missing-service fallback, so the
 file must exist:
 
 ```sh
-printf '%s\n' 'auth required pam_unix.so' 'account required pam_unix.so' | sudo tee /etc/pam.d/clasp-lock
+printf '%s\n' 'auth optional pam_faildelay.so delay=500000' 'auth required pam_unix.so nodelay' 'account required pam_unix.so' | sudo tee /etc/pam.d/clasp-lock
 ```
 
 The local Arch package installs exactly this file, and it is the recommended
 policy: wrong passwords are logged, never counted towards a lockout. Each unlock
-logs a harmless `pam_unix(clasp-lock:account): setuid failed`.
+logs a harmless `pam_unix(clasp-lock:account): setuid failed`. A wrong password waits 0.25-0.75 s
+(`pam_faildelay` 0.5 s, `nodelay` drops pam_unix's random 1-3 s).
 
 `auth include system-auth` plus `account include system-auth` also works for the
 unprivileged locker (Arch VM, [C0020](SECURITY-REVIEW.md#end-to-end-pam-check-c0020))
