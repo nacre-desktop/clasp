@@ -140,6 +140,8 @@ struct App {
     /// The newest seed's start, and the failure's start with the knots it shows.
     seed_at: Instant,
     wrong: Option<(Instant, usize)>,
+    /// Knot count of the secret sent to PAM (the count only, never the secret).
+    submitted: usize,
     /// The field's (grow, seed, shake) as of the last tick.
     motion: [f32; 3],
     power_caps: Receiver<(bool, bool)>,
@@ -222,6 +224,7 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
         awake: None,
         seed_at: now,
         wrong: None,
+        submitted: 0,
         motion: [0., 1., 0.],
         power_caps: crate::power::capabilities(wake.clone()),
         can_power: (false, false),
@@ -343,7 +346,7 @@ impl App {
     }
     fn failure(&mut self) {
         // The knots are only a count of what was typed; the secret itself goes now.
-        self.wrong = Some((Instant::now(), self.secret.char_count()));
+        self.wrong = Some((Instant::now(), self.submitted));
         self.secret.clear();
         self.attempt = None;
         self.retry = Instant::now() + Duration::from_secs(1);
@@ -411,6 +414,7 @@ impl App {
                 if let Some(attempt) = &mut self.attempt {
                     if attempt.waiting {
                         eprintln!("clasp: auth_response_submitted");
+                        self.submitted = self.secret.char_count();
                         if attempt.respond(&mut self.secret).is_err() {
                             self.failure();
                         }
@@ -420,6 +424,7 @@ impl App {
                     self.healthy(),
                     Instant::now() >= self.retry,
                 ) {
+                    self.submitted = self.secret.char_count();
                     match Attempt::start(self.wake.clone()) {
                         Ok(mut attempt) => {
                             attempt.prefilled = true;
@@ -693,6 +698,8 @@ impl App {
         let (hour, minute, period, date) = clock_at(unix_time(), c"%A %-d %B");
         let count = self.secret.char_count();
         let wrong = self.wrong.is_some();
+        // An attempt is in flight and PAM, not the user, holds the next move.
+        let checking = self.attempt.as_ref().is_some_and(|a| !a.waiting);
         // The two-step power confirm text takes the label slot.
         let (prompt, status) = if self.confirm.is_some() {
             (self.status.clone(), String::new())
@@ -712,13 +719,14 @@ impl App {
             ("date".into(), Value::Text(date)),
             (
                 "bullets".into(),
-                Value::Number(self.wrong.map_or(count, |w| w.1) as f64),
+                Value::Number(knots(self.wrong, checking, self.submitted, count) as f64),
             ),
             ("prompt".into(), Value::Text(prompt)),
             ("status".into(), Value::Text(status)),
             ("light".into(), Value::Bool(self.light)),
             ("awake".into(), Value::Bool(self.awake.is_some())),
             ("wrong".into(), Value::Bool(wrong)),
+            ("checking".into(), Value::Bool(checking)),
             ("grow".into(), Value::Number(f64::from(self.motion[0]))),
             ("seed".into(), Value::Number(f64::from(self.motion[1]))),
             ("shake".into(), Value::Number(f64::from(self.motion[2]))),
@@ -768,6 +776,8 @@ impl App {
                     layout,
                     status: if wrong {
                         "Wrong password. Try again.".into()
+                    } else if checking {
+                        "Authenticating…".into()
                     } else {
                         self.status.clone()
                     },
@@ -833,6 +843,11 @@ impl App {
         output.healthy = rendered.is_ok();
         rendered.map(drop)
     }
+}
+
+/// Knots shown: the wrong state's, else the submitted count while PAM checks, else what is typed.
+fn knots(wrong: Option<(Instant, usize)>, checking: bool, submitted: usize, typed: usize) -> usize {
+    wrong.map_or(if checking { submitted } else { typed }, |w| w.1)
 }
 
 /// A PAM transaction starts only on a deliberate non-empty submit while the
@@ -1315,7 +1330,7 @@ smithay_client_toolkit::delegate_dispatch2!(App);
 mod tests {
     use super::{
         FRAME, GROW, SEED, SHAKE, WRONG, arm_minute, bezier, clock_at, clock_minute, field_motion,
-        frame_size, minute_timer, next_wakeup, submit_starts_attempt, wake_source, zoom,
+        frame_size, knots, minute_timer, next_wakeup, submit_starts_attempt, wake_source, zoom,
     };
     use smithay_client_toolkit::reexports::calloop::EventLoop;
     use std::{
@@ -1446,6 +1461,16 @@ mod tests {
         for value in ["0.99", "1.51", "2", "-1", "NaN", "inf", "", "x"] {
             assert!(zoom(value).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn knots_stay_while_pam_checks() {
+        let wrong = Some((Instant::now(), 6));
+        assert_eq!(knots(None, false, 6, 3), 3);
+        // The secret is gone once sent: typed is 0, the submitted count stays.
+        assert_eq!(knots(None, true, 6, 0), 6);
+        assert_eq!(knots(wrong, false, 6, 0), 6);
+        assert_eq!(knots(None, false, 6, 0), 0);
     }
 
     #[test]

@@ -30,6 +30,7 @@ const INPUTS: &[(&str, ModelType)] = &[
     ("light", ModelType::Bool),
     ("awake", ModelType::Bool),
     ("wrong", ModelType::Bool),
+    ("checking", ModelType::Bool),
     ("grow", ModelType::Number),
     ("seed", ModelType::Number),
     ("shake", ModelType::Number),
@@ -605,6 +606,7 @@ fn default_model() -> BTreeMap<String, Value> {
         ("light".into(), Value::Bool(false)),
         ("awake".into(), Value::Bool(false)),
         ("wrong".into(), Value::Bool(false)),
+        ("checking".into(), Value::Bool(false)),
         ("grow".into(), Value::Number(0.)),
         ("seed".into(), Value::Number(1.)),
         ("shake".into(), Value::Number(0.)),
@@ -806,6 +808,13 @@ mod tests {
         let scene = typing(
             &mut view,
             "Password",
+            4.,
+            &[("checking", Value::Bool(true))],
+        );
+        assert!(has(&scene, "Authenticating…") && !has(&scene, "Password"));
+        let scene = typing(
+            &mut view,
+            "Password",
             0.,
             &[("status", Value::Text("Display error".into()))],
         );
@@ -932,6 +941,8 @@ mod tests {
             ("seed 4 settled", 1., true, vec![("seed", n(1.))]),
             ("unchanged", 1., true, vec![]),
             ("caps", 1., true, vec![("caps", b(true))]),
+            ("checking", 1., true, vec![("checking", b(true))]),
+            ("verdict", 1., true, vec![("checking", b(false))]),
             (
                 "wrong",
                 1.,

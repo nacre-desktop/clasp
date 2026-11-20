@@ -9,6 +9,7 @@ local t = require("./tokens")
 
 local function get(name) return ui.resolve_for_check(ui.bind(name)) end
 local active, awake, wrong, light, caps = get("active"), get("awake"), get("wrong"), get("light"), get("caps")
+local checking = get("checking")
 local focus, layout, layout_count = get("focus"), get("layout"), get("layout_count")
 local shown = math.clamp(math.floor(get("bullets")), 0, 1024)
 local seeds = math.min(shown, 20)
@@ -129,7 +130,7 @@ local meta = { id = "meta", position = "absolute", left = 0, top = (75 + 16), wi
 local msg = wrong and "Wrong password. Try again." or status
 if msg ~= "" then table.insert(meta, text("auth-status", msg, 17, 500, "signal")) end
 if not wrong then
-    table.insert(meta, text("label", awake and label or "Type to unlock", 17, 500, ui.alpha("ink", .86)))
+    table.insert(meta, text("label", awake and (checking and "Authenticating…" or label) or "Type to unlock", 17, 500, ui.alpha("ink", .86)))
 end
 if caps and awake then
     table.insert(meta, ui.Row { id = "caps-lock", height = 32, padding_left = 13, padding_right = 13,

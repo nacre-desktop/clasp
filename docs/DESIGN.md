@@ -148,6 +148,7 @@ current sleep hooks alone do not prove race-free resume. See the immutable
 The lock follows the owner's spec canvas (page "Final"; claude.ai artifact 9Mh9TRbe3vSQbjvHKox7qL), light and dark by `palette.mode`.
 Rest is a round pearl field with "Type to unlock"; any key grows it (300 ms) into a thread with one seed per character (20 drawn),
 Caps chip, and a signal-rim shake with "knots" on a wrong password; a second output shows the clock and a notice only.
+While PAM checks the password the lock keeps the knots and shows "Authenticating…" (neutral) until the verdict.
 The offset Commissioner clock, veil and bottom-right icon pills come from `ui/main.luau`; colours are token keys only,
 with one legacy table in `appearance.rs`. The field follows the pointer; Ctrl+Backspace clears. Animations count as `moving`
 in `tick()` and the 2 s message end is a `next_wakeup()` deadline, so idle stays at 0.03 wakeups/s. The greeter keeps its look.
@@ -286,7 +287,7 @@ stack. This is a review/test starting point, not a shipped PAM file: verify the
 pinned Arch includes, faillock behavior, account rules and unprivileged helper
 access before adopting it. Never fall back to `su`, `login`, or another service
 when `clasp-lock` is missing; leave the session locked and report the error.
-*Implemented:* the package ships `auth`/`account required pam_unix.so` instead: with
+*Implemented:* the package ships `auth`/`account pam_unix.so` (with a 0.5 s `pam_faildelay`) instead: with
 `include system-auth`, three typos lock the account for 10 minutes (C0020,
 [setup](setup.md#pam-policy), [proof](SECURITY-REVIEW.md#end-to-end-pam-check-c0020)).
 
