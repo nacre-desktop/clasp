@@ -442,6 +442,46 @@ pub fn faces() -> ((String, String, f64), Vec<PathBuf>) {
 /// `ui/tokens.luau` and a Latin fallback for glyphs Commissioner lacks.
 const SYSTEM_FACES: [&str; 2] = ["Material Symbols Rounded", "IBM Plex Sans"];
 
+/// The files Fontconfig lists for exactly `family` (`fc-list` does not substitute fallbacks).
+fn fontconfig_files(family: &str) -> Option<Vec<PathBuf>> {
+    use std::os::unix::ffi::OsStrExt;
+    let out = std::process::Command::new("/usr/bin/fc-list")
+        .args(["--format=%{file}\n", family])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    Some(
+        out.stdout
+            .split(|b| *b == b'\n')
+            .map(|line| PathBuf::from(std::ffi::OsStr::from_bytes(line)))
+            .filter(|path| path.is_absolute())
+            .collect(),
+    )
+}
+
+/// The file `family` is drawn from among `listed`: the same weight/style pick a scan of those
+/// files alone would make, so a listed file that does not carry the family is never chosen.
+fn best_file(listed: Vec<PathBuf>, family: &str) -> Option<PathBuf> {
+    let mut db = fontdb::Database::new();
+    for path in listed {
+        let _ = db.load_font_file(path);
+    }
+    best_in(&db, family)
+}
+
+fn best_in(db: &fontdb::Database, family: &str) -> Option<PathBuf> {
+    let query = fontdb::Query {
+        families: &[fontdb::Family::Name(family)],
+        ..Default::default()
+    };
+    match &db.face(db.query(&query)?)?.source {
+        fontdb::Source::File(path) => Some(path.clone()),
+        _ => None,
+    }
+}
+
 fn faces_from(shell: Vec<(PathBuf, Vec<u8>)>) -> ((String, String, f64), Vec<PathBuf>) {
     let mut fonts = fontdb::Database::new();
     let mut files = Vec::new();
@@ -454,18 +494,22 @@ fn faces_from(shell: Vec<(PathBuf, Vec<u8>)>) -> ((String, String, f64), Vec<Pat
             fonts.load_font_data(bytes);
             files.push(path);
         }
-        let mut system = fontdb::Database::new();
-        system.load_system_fonts();
+        // Fontconfig knows where the two families are; scanning every system font for them costs
+        // ~0.2 s and ~170 MB of page cache on a cold machine. The full scan stays as the fallback.
+        let mut scan = None;
         for family in SYSTEM_FACES {
-            let query = fontdb::Query {
-                families: &[fontdb::Family::Name(family)],
-                ..Default::default()
-            };
-            if let Some(face) = system.query(&query).and_then(|id| system.face(id))
-                && let fontdb::Source::File(path) = &face.source
-            {
-                files.push(path.clone());
-            }
+            files.extend(
+                fontconfig_files(family)
+                    .and_then(|listed| best_file(listed, family))
+                    .or_else(|| {
+                        let system = scan.get_or_insert_with(|| {
+                            let mut db = fontdb::Database::new();
+                            db.load_system_fonts();
+                            db
+                        });
+                        best_in(system, family)
+                    }),
+            );
         }
     } else {
         fonts.load_system_fonts();
@@ -1210,6 +1254,26 @@ mod tests {
         );
         std::fs::write(dir.join("a.ttf"), b"not a font at all").unwrap();
         assert!(pick(&wanted).is_empty(), "garbage bytes");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_listed_file_without_the_family_is_skipped_and_none_confirmed_is_none() {
+        let Some((bytes, family)) = system_font() else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("clasp-listed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (junk, real) = (dir.join("junk.ttf"), dir.join("real.ttf"));
+        std::fs::write(&junk, b"not a font").unwrap();
+        std::fs::write(&real, &bytes).unwrap();
+        let missing = dir.join("gone.ttf");
+        assert_eq!(
+            best_file(vec![missing, junk.clone(), real.clone()], &family),
+            Some(real.clone())
+        );
+        assert_eq!(best_file(vec![real], "No Such Family"), None);
+        assert_eq!(best_file(vec![junk], &family), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
