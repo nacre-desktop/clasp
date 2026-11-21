@@ -190,13 +190,19 @@ fn wait_ready(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let (mut caller, owner) = UnixStream::pair()?;
     caller.set_read_timeout(Some(Duration::from_secs(15)))?;
     let fd = owner.as_raw_fd();
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    let keep = unsafe { libc::fstat(2, &mut stat) } == 0 && lock_keeps_stderr(stat.st_mode);
     let mut command = self_command();
     command
         .args(args.into_iter().filter(|a| a != "--wait-ready"))
         .args(["--ready-fd", "3"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(if keep {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        });
     unsafe {
         command.pre_exec(move || {
             if libc::setsid() < 0 || libc::dup2(fd, 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0 {
@@ -215,6 +221,12 @@ fn wait_ready(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("locked");
     Ok(())
+}
+
+/// The lock keeps the caller's stderr (a journal stream, tty or file) but not a pipe or FIFO,
+/// whose reader may wait for an EOF the lock would hold until unlock.
+fn lock_keeps_stderr(mode: libc::mode_t) -> bool {
+    mode & libc::S_IFMT != libc::S_IFIFO
 }
 
 fn check() -> Result<(), Box<dyn std::error::Error>> {
@@ -280,6 +292,14 @@ mod tests {
     #[test]
     fn headless_auth_states_render_without_secret_stores() {
         super::check().unwrap();
+    }
+
+    #[test]
+    fn the_lock_keeps_stderr_unless_it_is_a_pipe() {
+        assert!(!super::lock_keeps_stderr(libc::S_IFIFO | 0o600));
+        for kind in [libc::S_IFSOCK, libc::S_IFCHR, libc::S_IFREG] {
+            assert!(super::lock_keeps_stderr(kind | 0o620), "{kind:o}");
+        }
     }
 
     #[test]
