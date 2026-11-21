@@ -612,12 +612,14 @@ impl App {
             if self.surfaces[index].dirty
                 && !self.surfaces[index].pending_frame
                 && self.surfaces[index].size.0 > 0
-                && self.paint(index, qh).is_err()
+                && let Err(error) = self.paint(index, qh)
             {
+                eprintln!("clasp: paint_failed: {error}");
                 // Never unlock on rendering failure. The compositor retains
                 // the last opaque frame if even fallback allocation fails.
+                let dropped = self.attempt.is_some();
                 self.cancel();
-                self.status = "Display error. Authentication cancelled.".into();
+                self.status = frame_failure_status(dropped).into();
             }
         }
         // A surface still dirty without a pending frame failed to allocate: retry each frame.
@@ -890,6 +892,15 @@ fn knots(wrong: Option<(Instant, usize)>, checking: bool, submitted: usize, type
 /// against the account.
 fn submit_starts_attempt(secret_len: usize, healthy: bool, backoff_over: bool) -> bool {
     secret_len > 0 && healthy && backoff_over
+}
+
+/// The status a failed frame leaves: a message only when it dropped an attempt in flight.
+fn frame_failure_status(dropped_attempt: bool) -> &'static str {
+    if dropped_attempt {
+        "Display error. Authentication cancelled."
+    } else {
+        ""
+    }
 }
 
 /// The allocation bound for one buffer, in px.
@@ -1364,7 +1375,8 @@ smithay_client_toolkit::delegate_dispatch2!(App);
 mod tests {
     use super::{
         FRAME, GROW, SEED, SHAKE, WRONG, arm_minute, bezier, clock_at, clock_minute, field_motion,
-        frame_size, knots, minute_timer, next_wakeup, submit_starts_attempt, wake_source, zoom,
+        frame_failure_status, frame_size, knots, minute_timer, next_wakeup, submit_starts_attempt,
+        wake_source, zoom,
     };
     use smithay_client_toolkit::reexports::calloop::EventLoop;
     use std::{
@@ -1505,6 +1517,39 @@ mod tests {
         assert_eq!(knots(None, true, 6, 0), 6);
         assert_eq!(knots(wrong, false, 6, 0), 6);
         assert_eq!(knots(None, false, 6, 0), 0);
+    }
+
+    #[test]
+    fn a_failed_frame_reports_cancelled_only_for_an_attempt_it_dropped() {
+        // Regression (C0053): a failed frame while typing showed this for the rest of the lock.
+        assert_eq!(frame_failure_status(false), "");
+        assert_eq!(
+            frame_failure_status(true),
+            "Display error. Authentication cancelled."
+        );
+    }
+
+    #[test]
+    fn the_field_lays_out_through_its_grow() {
+        // Regression (C0053): with seeds typed early in the grow their gap went negative, Bead
+        // refused the layout and the frame failed. The thread is first shown at 14 px (grow 17/421).
+        use crate::view::{View, package};
+        use bead_core::Value;
+        let mut view = View::new(
+            package(&crate::ui_root(), false).unwrap(),
+            crate::appearance::palette(None),
+        )
+        .unwrap();
+        for (grow, bullets) in [(17.5 / 421., 1.), (0.1, 4.), (0.3, 20.)] {
+            let model = std::collections::BTreeMap::from([
+                ("awake".into(), Value::Bool(true)),
+                ("grow".into(), Value::Number(grow)),
+                ("bullets".into(), Value::Number(bullets)),
+            ]);
+            if let Err(error) = view.render(1920, 1200, model) {
+                panic!("grow {grow} bullets {bullets}: {error}");
+            }
+        }
     }
 
     #[test]

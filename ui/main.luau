@@ -96,7 +96,8 @@ local body = { id = "field-body", width = "100%", height = "100%", align = "cent
     justify = awake and "start" or "center", gap = 16, padding_left = awake and 19 or 0,
     pearl("pearl", 19, true) }
 if awake and area_w >= 14 then
-    local gap = math.min(15, (area_w - 12 * seeds - 3) / math.max(seeds, 1))
+    -- Early in the grow the seeds outrun the thread and touch: Bead refuses a negative gap (C0053).
+    local gap = math.clamp((area_w - 12 * seeds - 3) / math.max(seeds, 1), 0, 15)
     local row = { id = "seeds", position = "absolute", left = 0, top = 0, height = 27, align = "center", gap = gap }
     for i = 1, seeds do
         local grown = i == seeds and get("seed") or 1
