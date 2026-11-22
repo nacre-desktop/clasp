@@ -1109,7 +1109,9 @@ impl SessionLockHandler for App {
             if let Some((_, viewport)) = &output.fractional {
                 viewport.set_destination(w as i32, h as i32);
             }
-            let _ = self.paint(index, qh);
+            if let Err(error) = self.paint(index, qh) {
+                eprintln!("clasp: paint_failed: {error}");
+            }
         }
     }
 }
@@ -1179,7 +1181,10 @@ impl OutputHandler for App {
         &mut self.outputs
     }
     fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
-        if self.owner.is_some() && self.add_output(output, qh).is_err() {
+        if self.owner.is_some()
+            && let Err(error) = self.add_output(output, qh)
+        {
+            eprintln!("clasp: output_unavailable: {error}");
             self.status = "Output unavailable".into();
         }
     }
