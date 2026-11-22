@@ -260,7 +260,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 [[package]]
 name = "bead-core"
 version = "0.1.0"
-source = "git+https://github.com/nacre-desktop/bead?rev=a31d4901cea55fdbb3c23859c6ab5baf08bb7c74#a31d4901cea55fdbb3c23859c6ab5baf08bb7c74"
+source = "git+https://github.com/nacre-desktop/bead?rev=5f1509361e41adef9f667942723008082b5ad9fc#5f1509361e41adef9f667942723008082b5ad9fc"
 dependencies = [
  "libc",
  "serde",
@@ -271,12 +271,12 @@ dependencies = [
 [[package]]
 name = "bead-kit"
 version = "0.1.0"
-source = "git+https://github.com/nacre-desktop/bead?rev=a31d4901cea55fdbb3c23859c6ab5baf08bb7c74#a31d4901cea55fdbb3c23859c6ab5baf08bb7c74"
+source = "git+https://github.com/nacre-desktop/bead?rev=5f1509361e41adef9f667942723008082b5ad9fc#5f1509361e41adef9f667942723008082b5ad9fc"
 
 [[package]]
 name = "bead-render"
 version = "0.1.0"
-source = "git+https://github.com/nacre-desktop/bead?rev=a31d4901cea55fdbb3c23859c6ab5baf08bb7c74#a31d4901cea55fdbb3c23859c6ab5baf08bb7c74"
+source = "git+https://github.com/nacre-desktop/bead?rev=5f1509361e41adef9f667942723008082b5ad9fc#5f1509361e41adef9f667942723008082b5ad9fc"
 dependencies = [
  "bead-core",
  "cosmic-text",
@@ -291,7 +291,7 @@ dependencies = [
 [[package]]
 name = "bead-ui"
 version = "0.1.0"
-source = "git+https://github.com/nacre-desktop/bead?rev=a31d4901cea55fdbb3c23859c6ab5baf08bb7c74#a31d4901cea55fdbb3c23859c6ab5baf08bb7c74"
+source = "git+https://github.com/nacre-desktop/bead?rev=5f1509361e41adef9f667942723008082b5ad9fc#5f1509361e41adef9f667942723008082b5ad9fc"
 dependencies = [
  "accesskit",
  "bead-core",
@@ -300,6 +300,7 @@ dependencies = [
  "bead-widgets",
  "mlua",
  "notify",
+ "rustc-hash",
  "serde",
  "serde_json",
  "taffy",
@@ -310,7 +311,7 @@ dependencies = [
 [[package]]
 name = "bead-widgets"
 version = "0.1.0"
-source = "git+https://github.com/nacre-desktop/bead?rev=a31d4901cea55fdbb3c23859c6ab5baf08bb7c74#a31d4901cea55fdbb3c23859c6ab5baf08bb7c74"
+source = "git+https://github.com/nacre-desktop/bead?rev=5f1509361e41adef9f667942723008082b5ad9fc#5f1509361e41adef9f667942723008082b5ad9fc"
 dependencies = [
  "libc",
  "serde_json",

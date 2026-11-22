@@ -16,7 +16,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-bead-render = { git = "https://github.com/nacre-desktop/bead", rev = "a31d4901cea55fdbb3c23859c6ab5baf08bb7c74", default-features = false }
+bead-render = { git = "https://github.com/nacre-desktop/bead", rev = "5f1509361e41adef9f667942723008082b5ad9fc", default-features = false }
 
 # Standalone: the product workspace stays on its pinned stable toolchain.
 [workspace]
