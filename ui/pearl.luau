@@ -9,10 +9,10 @@ local RECIPE = {
     layer(.74, .8, 1.09, { { 0, ui.alpha("orientRose", .85) }, { .44, ui.alpha("orientRose", 0) } }),
     layer(.33, .27, .991, { { 0, { 255, 255, 255, 255 } }, { .07, { 255, 255, 255, 230 } }, { .26, { 255, 255, 255, 0 } } }),
 }
--- `size` in px; `ring` adds the thin light rim the field's pearl wears.
+-- `size` in px; `ring`: true for the thin light rim the field's pearl wears, or a colour for a rim in that colour.
 return function(id, size, ring)
     return ui.Box {
         id = id, width = size, height = size, radius = size / 2, fill = "transparent", radial = RECIPE,
-        border_color = ring and { 255, 255, 255, 64 } or nil, border_width = ring and 1 or nil,
+        border_color = ring == true and { 255, 255, 255, 64 } or ring or nil, border_width = ring and 1 or nil,
     }
 end

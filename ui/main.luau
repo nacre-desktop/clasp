@@ -103,7 +103,8 @@ if awake and area_w >= 14 then
         local grown = i == seeds and get("seed") or 1
         table.insert(row, ui.Row { id = "seed-" .. i, width = 12, height = 12, align = "center", justify = "center",
             wrong and ui.Box { id = "knot", width = 8, height = 8, radius = 4, fill = "signal" }
-                or pearl("pearl", 12 * grown) })
+                -- Light mode: the pale pearl meets the pale field at about 2.6:1, so an ink rim keeps each seed >= 3:1 (WCAG 1.4.11).
+                or pearl("pearl", 12 * grown, light and ui.alpha("ink", .55)) })
     end
     if not wrong then
         table.insert(row, ui.Box { id = "caret", width = 3, height = 27, radius = 1.5, fill = "ink" })
