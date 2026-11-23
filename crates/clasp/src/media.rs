@@ -13,14 +13,17 @@ fn busctl(args: &[&str]) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
-fn player(verb: &str, name: &str, member: &str) -> Option<Vec<u8>> {
-    busctl(&[
-        verb,
-        name,
-        "/org/mpris/MediaPlayer2",
-        "org.mpris.MediaPlayer2.Player",
-        member,
-    ])
+const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+
+/// Always `call`: busctl's --timeout applies to nothing else, so `get-property` waits 25 s on a hung player.
+fn player(name: &str, interface: &str, method: &[&str]) -> Option<Vec<u8>> {
+    busctl(
+        &[
+            &["call", name, "/org/mpris/MediaPlayer2", interface][..],
+            method,
+        ]
+        .concat(),
+    )
 }
 
 /// The MPRIS names in ListNames' `as N "name" ...` reply (bus names never contain quotes).
@@ -45,10 +48,13 @@ pub fn pause_playing() {
         };
         let reply = String::from_utf8_lossy(&reply);
         for name in players(&reply) {
-            if player("get-property", name, "PlaybackStatus").as_deref()
-                == Some(&b"s \"Playing\"\n"[..])
-            {
-                player("call", name, "Pause");
+            let status = player(
+                name,
+                "org.freedesktop.DBus.Properties",
+                &["Get", "ss", PLAYER, "PlaybackStatus"],
+            );
+            if status.as_deref() == Some(&b"v s \"Playing\"\n"[..]) {
+                player(name, PLAYER, &["Pause"]);
             }
         }
     });
