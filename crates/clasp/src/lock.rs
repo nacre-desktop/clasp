@@ -1078,6 +1078,7 @@ impl SessionLockHandler for App {
             let _ = ready.write_all(b"L");
         }
         println!("locked");
+        crate::media::pause_playing();
     }
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         self.exit = true;

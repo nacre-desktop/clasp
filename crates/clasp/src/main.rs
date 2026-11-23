@@ -7,6 +7,7 @@ mod greet;
 mod greet_ipc;
 mod keyboard;
 mod lock;
+mod media;
 mod pam;
 mod power;
 mod rendezvous;

@@ -17,7 +17,8 @@ JSON; any compositor that implements `ext-session-lock-v1` can use the lock.
   sharpens while you type, blurs again when idle. Password through PAM. Keyboard
   only: Tab moves focus, Enter answers the prompt, Escape clears, F12 switches
   keyboard layout. Caps Lock is shown. Draws at each output's own scale;
-  `--scale` adds a 1.0 to 1.5 UI zoom.
+  `--scale` adds a 1.0 to 1.5 UI zoom. Media players that are playing (MPRIS)
+  pause once the lock is up; unlocking resumes nothing.
 - **Greet** (`clasp greet`): a greetd greeter for Cage. Type a username, answer
   the PAM prompts, pick a session from the system's Wayland session entries.
   Power controls appear when logind allows them without a polkit prompt.
