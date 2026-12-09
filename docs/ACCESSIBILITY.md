@@ -155,7 +155,7 @@ bus, no zbus thread. Live `Status` nodes: state greeting (after accesskit's init
 no events), count per character or Backspace ("5", "empty"), an echo-on field's typed character,
 Caps Lock, layout, session "n of m", status (assertive); Orca speaks focus moves itself. Release
 `lto = "fat"`: thin LTO with one codegen unit left an `accesskit_consumer` symbol undefined.
-VM (dev-1 Arch, niri 26.04, at-spi2-core 2.62.1, Orca 51.1, package of the code commit, QEMU sendkey
+VM (Arch, niri 26.04, at-spi2-core 2.62.1, Orca 51.1, package of the code commit, QEMU sendkey
 0.8 s, wrong then right): a11y-bus `dbus-monitor` and Orca's debug log hold no canary, bullet,
 password letter or SetValue/SetTextContents/InsertText. Lock announcements in order: "Screen locked.
 Password, password field", layout, 1…8, "Authentication failed. Try again.", Caps on/off, layouts,

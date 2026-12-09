@@ -145,7 +145,7 @@ current sleep hooks alone do not prove race-free resume. See the immutable
 
 ### Lock look (C0044, v6 "Lacquer and inlay")
 
-The lock follows the owner's spec canvas (page "Final"; claude.ai artifact 9Mh9TRbe3vSQbjvHKox7qL), light and dark by `palette.mode`.
+The lock follows the approved design (page "Final" of the design canvas), light and dark by `palette.mode`.
 Rest is a round pearl field with "Type to unlock"; any key grows it (300 ms) into a thread with one seed per character (20 drawn),
 Caps chip, and a signal-rim shake with "knots" on a wrong password; a second output shows the clock and a notice only.
 While PAM checks the password the lock keeps the knots and shows "Authenticating…" (neutral) until the verdict.
@@ -578,19 +578,18 @@ separate decisions.
 D1 is document/source review only. No Clasp CI workflow or executable exists in
 this initially empty repository; Nacre/Bead CI is not evidence for an unbuilt
 Clasp. *Implemented:* hosted CI (`.github/workflows/check.yml`) runs `tools/check.sh` and
-`tools/check-pam.sh` on every push. Later code units must replicate Clasp's full future CI in task-named
-containers on dev-1 and run upstream suites for any framework changes. No builds,
-tests or nested compositors run on the laptop.
+`tools/check-pam.sh` on every push. Changes are also checked in disposable build
+containers and VMs that replicate that CI and run upstream suites for any framework changes.
 
 | Environment | Work and acceptance evidence |
 |---|---|
-| dev-1 container | Rust checks, Luau analysis, headless UI states, fake greetd/PAM conversations and protocol state tests. Use task-owned containers, max 8 CPUs/16 GiB, `nice -n 10`, Cargo `-j2`, tmux for long work. Record revision and exact commands/results; remove task artifacts afterwards. |
-| dev-1 nested/headless compositor | Where a software backend is available: output/configure/scale/hotplug and protocol tests in private runtime directories/HOMEs, no host seat/device takeover. A headless pass does not prove physical scanout. |
-| Disposable QEMU VM on dev-1 | Arch guest with systemd, real greetd/PAM, Cage and Clasp; serial console plus working gettys, fake accounts and snapshot before display-manager changes. Prefer software display; use TCG if task-owned KVM access is unavailable. Test seat handoff, UWSM, real login/logout and rollback. The desktop test host may host this VM if display/acceleration is inadequate on dev-1; its changes stay inside the guest. |
-| Desktop test host | Private/nested parity captures under the shared per-command lock. Physical VT, GPU, lid/DPMS/suspend tests require a separate explicit grant; a nested screenshot or VM suspend is insufficient. Never change the owner's laptop during these gates. |
+| Build container | Rust checks, Luau analysis, headless UI states, fake greetd/PAM conversations and protocol state tests. Record revision and exact commands/results; remove task artifacts afterwards. |
+| Nested/headless compositor | Where a software backend is available: output/configure/scale/hotplug and protocol tests in private runtime directories/HOMEs, no host seat/device takeover. A headless pass does not prove physical scanout. |
+| Disposable QEMU VM | Arch guest with systemd, real greetd/PAM, Cage and Clasp; serial console plus working gettys, fake accounts and snapshot before display-manager changes. Test seat handoff, UWSM, real login/logout and rollback; changes stay inside the guest. |
+| Real hardware | Parity captures in private sessions; physical VT, GPU, lid/DPMS/suspend tests. A nested screenshot or VM suspend is insufficient for these. |
 
 Compare the existing SDDM QML theme and Hyprlock presentation from Nacre's
-reviewed baseline against Clasp in identical private sessions on the desktop test
+reviewed baseline against Clasp in identical private sessions on a real-hardware test
 host: same output/scale, static wallpaper, palette and settings; idle, focused,
 hover, pressed, error and each picker/dialog state. Compare typography, spacing,
 geometry, colors and animation timing. Record paired images under task evidence,
@@ -606,7 +605,7 @@ retired, use the pinned source in isolation; do not reinstall it on the host.
 - Submit floods, repeat keys, long UTF-8, compose/dead keys, empty secrets,
   multi-message/repeated prompts, cancellation, account changes, worker stalls,
   lockouts and expired accounts. No secret in journal, crash output or UI dumps.
-  - Status (2026-11-15): DONE in containers/VMs — dead keys and layouts (M0, [C0012](M1.md#c0012-keyboard-layout-vm-proof-dev-1)), batched/repeated prompts and identity change (`tools/check-pam.sh`), empty submits start no PAM (f89c1df, [C0020](SECURITY-REVIEW.md#end-to-end-pam-check-c0020)), faillock and expired accounts at login (C0003, C0010), stuck key ([C0029](M2.md#lock-robustness-matrix-c0029) check 4), no canary on the a11y bus (C0023), [fuzzing](SECURITY-REVIEW.md#fuzzing) (C0015); left: an expired account at the lock is untested.
+  - Status (2026-11-15): DONE in containers/VMs — dead keys and layouts (M0, [C0012](M1.md#c0012-keyboard-layout-vm-proof)), batched/repeated prompts and identity change (`tools/check-pam.sh`), empty submits start no PAM (f89c1df, [C0020](SECURITY-REVIEW.md#end-to-end-pam-check-c0020)), faillock and expired accounts at login (C0003, C0010), stuck key ([C0029](M2.md#lock-robustness-matrix-c0029) check 4), no canary on the a11y bus (C0023), [fuzzing](SECURITY-REVIEW.md#fuzzing) (C0015); left: an expired account at the lock is untested.
 - Duplicate lock clients; refuse/`finished`, missing protocol, malformed frame
   lengths/JSON, invalid configure serials/dimensions and worker disconnection.
   Fuzz parsers/state machines without host PAM or real passwords.
@@ -628,13 +627,13 @@ retired, use the pinned source in isolation; do not reinstall it on the host.
 - TTY escape/re-entry while locked, dead-client takeover with fresh PAM, absent
   takeover support, compositor death, greetd failure and SDDM rollback. Recovery
   must not create an unlocked replacement session or retain a greeter credential.
-  - Status (2026-11-15): DONE in VMs — VT switch while locked and compositor death to the greeter ([C0029](M2.md#lock-robustness-matrix-c0029) checks 1, 8), Hyprland takeover with and without restore ([M2](M2.md#guest-versions-and-results)), greeter kill and broken greetd connection (C0003, C0026), SDDM↔greetd rollback ([C0003](M1.md#c0003-vm-evidence-dev-1-2026-11-12), [M3](M3.md#vm-rehearsal-dev-1-arch-guest-4-vcpu--6-gib-virgl)); left: the drills on the real machine (M3).
+  - Status (2026-11-15): DONE in VMs — VT switch while locked and compositor death to the greeter ([C0029](M2.md#lock-robustness-matrix-c0029) checks 1, 8), Hyprland takeover with and without restore ([M2](M2.md#guest-versions-and-results)), greeter kill and broken greetd connection (C0003, C0026), SDDM↔greetd rollback ([C0003](M1.md#c0003-vm-evidence-2026-11-12), [M3](M3.md#vm-rehearsal-arch-guest-4-vcpu--6-gib-virgl)); left: the drills on the real machine (M3).
 
 ## 9. Milestones and acceptance checks
 
 | Milestone | Deliverable | Acceptance before advancing |
 |---|---|---|
-| **M0 — lock screen in Clasp** | Minimal shared Bead/Luau auth view, secure-input boundary, PAM worker and real lock client in private sessions | Keyboard/contrast/scale work; correct/incorrect password; multiple prompts; no secret stores/logging; `locked` readiness; all-output coverage; recorded owned-client death stays locked; fresh-auth takeover on nacre-niri/niri; investigate render-failure acquisition; full code CI on dev-1. No idle or display-manager switch. |
+| **M0 — lock screen in Clasp** | Minimal shared Bead/Luau auth view, secure-input boundary, PAM worker and real lock client in private sessions | Keyboard/contrast/scale work; correct/incorrect password; multiple prompts; no secret stores/logging; `locked` readiness; all-output coverage; recorded owned-client death stays locked; fresh-auth takeover on nacre-niri/niri; investigate render-failure acquisition; full code CI in a build container. No idle or display-manager switch. |
 | **M1 — greeter in a VM** | greetd adapter, Cage host, account/session/power UI | Real greetd/PAM login, cancellation/retry, greeter-tree teardown, Nacre UWSM and stock Hyprland/niri session selection, environment/keyring checks, logout/relogin, boot failures, TTY/SDDM rollback drill; multi-monitor Cage limitation documented. |
 | **M2 — lock and suspend hardening** | Supported compositor/version matrix and tested idle integration | Abuse checklist, Hyprland restore policy, acquisition failure, delay timeout and no unlocked physical resume frame; compositor failure ends the graphical session; explicit security review and parity gaps resolved or owner-accepted. Withhold unsupported automatic-suspend profiles. |
 | **M3 — Arch package and authorized trial** | Reproducible local package and reviewed migration/rollback | Package changes no DM automatically; owner approves exact target/switch; backup and TTY drill pass; two weeks of approved daily lock/login use, resume matrix and rollback verified; delete duplicate lock path within 7 days after trust condition. Keep SDDM installed. |

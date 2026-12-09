@@ -1,24 +1,26 @@
-# LOCAL build only: never upload this package (AUR, repositories) or tag it. See docs/M3.md.
-# Build a reviewed commit of this repository as a non-root user:
+# Builds one reviewed commit; publishing it (repositories, AUR, tags) is a separate project decision. See docs/M3.md.
+# Build as a non-root user (CLASP_REPO=file:///path/to/clasp builds from a local clone instead of GitHub):
 #   CLASP_COMMIT=<full sha> makepkg --cleanbuild
 # The package installs files only: it enables no service (the appearance units ship disabled)
 # and switches no display manager.
 pkgname=clasp
 pkgver=0.1.0
 pkgrel=1
-pkgdesc='Nacre greetd greeter and lock screen (local build)'
+pkgdesc='Lock screen and greetd greeter for Nacre, built on Bead'
 arch=(x86_64)
 url='https://github.com/nacre-desktop/clasp'
 license=(GPL-3.0-only)
-depends=(cage fontconfig glibc greetd libgcc libstdc++ libxkbcommon pam ttf-ibm-plex ttf-material-symbols-variable wayland)
+depends=(fontconfig glibc libgcc libstdc++ libxkbcommon pam ttf-ibm-plex ttf-material-symbols-variable wayland)
 makedepends=(cargo git)
-optdepends=('kwallet-pam: unlock KWallet at greetd login'
+optdepends=('greetd: the login greeter (clasp greet)'
+            'cage: the kiosk compositor the greeter runs in'
+            'kwallet-pam: unlock KWallet at greetd login'
             'gnome-keyring: unlock GNOME Keyring at greetd login'
             'hypridle: Profile A idle and sleep hooks'
             'swayidle: Profile B idle and sleep hooks')
 backup=(etc/pam.d/clasp-lock)
 options=(!debug !lto)  # makepkg LTO turns the Luau C++ objects into GCC bitcode that rust-lld cannot link
-source=("clasp::git+file://${CLASP_REPO:-$(realpath "$startdir/../..")}#commit=${CLASP_COMMIT:?set CLASP_COMMIT to the reviewed commit}")
+source=("clasp::git+${CLASP_REPO:-https://github.com/nacre-desktop/clasp.git}#commit=${CLASP_COMMIT:?set CLASP_COMMIT to the reviewed commit}")
 sha256sums=(SKIP)
 
 pkgver() {

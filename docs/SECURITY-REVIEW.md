@@ -7,7 +7,7 @@
 **Method.** Full source read of every module for the five focus areas (unlock
 authority, secret handling, untrusted parsers, denial of service, process
 hygiene); one PAM experiment with a throwaway account and service in a
-disposable dev-1 container; libFuzzer runs of every pure parser. No host, VM,
+disposable build container; libFuzzer runs of every pure parser. No host, VM,
 real account or physical desktop was used.
 
 ## Findings
@@ -57,7 +57,7 @@ validation and Bead's palette parser as used by `--palette`), `secret_escape`
 invariants), `export_frame` (root's CLASPRAW reader `export::read_frame` and palette re-check,
 raw bytes and exact frames built from fuzzed sizes). Run: `cd fuzz && cargo +nightly fuzz run <target> -- -max_total_time=690 -fork=3`.
 
-Corpus kept out of git. C0031 (sources of 8b43375): one fresh dev-1 container (6 CPUs, ASan,
+Corpus kept out of git. C0031 (sources of 8b43375): one fresh build container (6 CPUs, ASan,
 nightly 1.102.0 2026-11-13, cargo-fuzz 0.13.2), targets in turn with `-fork=3`, ~610 s each and `export_frame`
 2425 s under `-malloc_limit_mb=245` (the header's 244 MiB pixel bound, allocated before the read,
 hence ~195 exec/s): 92 min wall, ~3.6 CPU-hours, **0 crashes, 0 OOMs, 0 timeouts** (C0015: also 0).
@@ -78,7 +78,7 @@ generated arguments in `sessions::tests::generated_arguments_survive_posix_shell
 
 Since C0051 the packaged policy sets the fail delay to 0.5 s (`pam_faildelay`, owner-approved 2026-11-20; was pam_unix's 2 s, random 1-3 s). Guessing at the lock is still physical-access only; Clasp's 1 s Enter hold stays.
 
-2026-11-13 · Disposable dev-1 Arch VM: pam 1.7.3, systemd 262.2, nacre-niri r3082 (uwsm) on tty1,
+2026-11-13 · Disposable Arch VM: pam 1.7.3, systemd 262.2, nacre-niri r3082 (uwsm) on tty1,
 hypridle Profile A, `clasp-0.1.0.r39.gaa901698-1` built from aa90169. The tally file was created by
 one failed root-side `login`, then reset. Locked with `loginctl lock-session`, keys sent by QEMU,
 `faillock --user`, journal and the owner's children checked after every step.
@@ -102,7 +102,7 @@ shares with the greeter, and `packaging/arch/clasp-appearance@.{path,service}`.
 |---|---|---|---|---|
 | 9 | Low | `export.rs`, `clasp-appearance@.service` | Root handles bytes a permitted user chose. Names cannot redirect it: every open is directory-relative `O_NOFOLLOW` below a root-owned `/var/lib/clasp` and UID's own inbox; a staged file must be a regular file owned by UID, so a hard link to another owner's file fails even without `protected_hardlinks`; it writes only below root-owned `appearance/`. Since C0027 root no longer runs the PNG decoder: `clasp decode-appearance`, a child running as UID with the inbox's group, no capabilities and the unit's sandbox, reads and decodes the pair and returns a fixed frame (magic, four u32 sizes, width × height × channels pixel bytes, palette bytes) over a pipe. Root reads that frame with exact counts and limits (truncated, oversized, mismatched and trailing input rejected; tested), encodes the PNG from the pixels itself and writes the generation. What remains in root: the 24-byte header check, the PNG *encoder* on pixels of known size, `serde_json` on the ≤ 64 KiB palette (the greeter's validator, run again), SHA-256 and the file writes. A compromised decoder runs as UID inside the sandbox: it can read what UID can read outside `/home` (`ProtectHome`) and write only into UID's own inbox; the unit's `MemoryMax`, timeout and syscall filter bound it. The unit now also keeps `CAP_SETUID`/`CAP_SETGID` for the drop and allows `@setuid` syscalls. A user may FUSE-mount over their own inbox: the child then reads only what that user can read, and a stalled read ends at the timeout. Export is granted per user (inbox plus enabled instance); the last export wins for every greeter; five failures in 10 s stop only that user's path unit. | Closed for root decoding (C0027). Residual: JSON parsing of the validated palette and PNG encoding in root; a decoder bug yields UID's own access, nothing more. |
 
-VM (dev-1 Arch guest, systemd 262.2, greetd 0.10.3, cage 0.3.1, `clasp-0.1.0.r42.g2f0bbf0e-1` built
+VM (Arch guest, systemd 262.2, greetd 0.10.3, cage 0.3.1, `clasp-0.1.0.r42.g2f0bbf0e-1` built
 from 2f0bbf0): a pair staged by UID 1000 was exported about 1 s after `ready`, and after a greetd
 restart the greeter showed that wallpaper and palette (root `grim` on Cage's socket); the input's
 `tEXt` chunk was gone. Rejected with `current` unchanged and no export file equal to `/etc/shadow`:
