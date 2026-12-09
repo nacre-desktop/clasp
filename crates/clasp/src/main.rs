@@ -14,6 +14,8 @@ mod rendezvous;
 mod secret;
 mod sessions;
 mod view;
+#[cfg(test)]
+mod capture;
 
 use std::{
     io::{self, Read},
