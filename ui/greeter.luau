@@ -33,7 +33,12 @@ local function pill(p, index)
     return kit.Button(p)
 end
 local function field(p, index)
-    p.width, p.height, p.radius, p.padding = "100%", g.field_height * scale, t.radii.full, gap.xl * scale
+    -- Bead draws the text from the top of the content box, so the box is one line tall (1.35 em, as the kit's
+    -- label boxes) and the vertical padding centres it; an equal padding all round clipped the line.
+    local line = math.ceil(s.body * scale * 1.35)
+    local pad = (g.field_height * scale - line) / 2
+    p.width, p.height, p.radius, p.padding = "100%", g.field_height * scale, t.radii.full, 0
+    p.padding_left, p.padding_right, p.padding_top, p.padding_bottom = gap.xl * scale, gap.xl * scale, pad, pad
     p.family, p.font_size, p.color, p.text_align = t.family, s.body * scale, "onSurface", "left"
     p.fill, p.hover_fill, p.selected_fill = ui.alpha("surface", .82), ui.alpha("surface", .82), ui.alpha("surface", .82)
     p.press_scale, p.on_activate, p.border_width = 1, ui.action("submit"), focus == index and 2 or 1
