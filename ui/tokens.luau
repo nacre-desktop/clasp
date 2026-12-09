@@ -29,7 +29,7 @@ return {
         auth_bottom = 0.07,
         clock_width = 366,
         controls_width = 366,
-        pearl_height = 29,
+        field_height = 52,
         action_height = 44,
         panel_radius = 14,
     },

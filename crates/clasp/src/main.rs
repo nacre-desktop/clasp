@@ -2,6 +2,8 @@
 mod a11y;
 mod appearance;
 mod auth;
+#[cfg(test)]
+mod capture;
 mod export;
 mod greet;
 mod greet_ipc;
@@ -14,8 +16,6 @@ mod rendezvous;
 mod secret;
 mod sessions;
 mod view;
-#[cfg(test)]
-mod capture;
 
 use std::{
     io::{self, Read},
