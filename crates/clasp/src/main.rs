@@ -18,7 +18,7 @@ mod sessions;
 mod view;
 
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::{net::UnixStream, process::CommandExt},
@@ -41,6 +41,12 @@ fn self_command() -> Command {
     let mut command = Command::new("/proc/self/exe");
     command.arg0("clasp");
     command
+}
+
+/// A fixed diagnostic line. `eprintln!` panics when stderr is gone (a closed terminal), and a
+/// panic on the auth path leaves the session locked with no client.
+fn log(line: impl std::fmt::Display) {
+    let _ = writeln!(io::stderr(), "clasp: {line}");
 }
 
 fn protect_process() -> io::Result<()> {
@@ -88,7 +94,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     unsafe { libc::prctl(libc::PR_SET_NAME, c"clasp".as_ptr()) };
     protect_process()?;
     std::panic::set_hook(Box::new(|_| {
-        eprintln!("clasp: internal failure; authentication cancelled")
+        log("internal failure; authentication cancelled")
     }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["--pam-worker"] {
@@ -222,7 +228,7 @@ fn wait_ready(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let _ = child.wait();
         return Err("lock was not confirmed".into());
     }
-    println!("locked");
+    let _ = writeln!(io::stdout(), "locked");
     Ok(())
 }
 
@@ -303,6 +309,29 @@ mod tests {
         for kind in [libc::S_IFSOCK, libc::S_IFCHR, libc::S_IFREG] {
             assert!(super::lock_keeps_stderr(kind | 0o620), "{kind:o}");
         }
+    }
+
+    /// Regression (audit 1212 item 4): `eprintln!` on the auth path panicked once the terminal
+    /// that started the lock had closed. /dev/full fails every write, as a dead tty does.
+    #[test]
+    fn logging_survives_a_broken_stderr() {
+        const CHILD: &str = "CLASP_BROKEN_STDERR_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return super::log("probe");
+        }
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::logging_survives_a_broken_stderr",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(full.unwrap())
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]

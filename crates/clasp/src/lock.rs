@@ -416,7 +416,7 @@ impl App {
             Key::Enter if self.focus == 0 => {
                 if let Some(attempt) = &mut self.attempt {
                     if attempt.waiting {
-                        eprintln!("clasp: auth_response_submitted");
+                        crate::log("auth_response_submitted");
                         self.submitted = self.secret.char_count();
                         if attempt.respond(&mut self.secret).is_err() {
                             self.failure();
@@ -564,7 +564,7 @@ impl App {
                 Ok(WorkerEvent::Prompt(style, text)) => {
                     let answerable = matches!(style, PromptStyle::Secret | PromptStyle::Visible);
                     if answerable {
-                        eprintln!("clasp: auth_prompt");
+                        crate::log("auth_prompt");
                         self.prompt = String::from_utf8_lossy(&text)
                             .chars()
                             .filter(|c| !c.is_control())
@@ -582,7 +582,7 @@ impl App {
                             break;
                         }
                         attempt.prefilled = false;
-                        eprintln!("clasp: auth_response_submitted");
+                        crate::log("auth_response_submitted");
                         if attempt.respond(&mut self.secret).is_err() {
                             self.failure();
                             break;
@@ -595,14 +595,14 @@ impl App {
                     self.dirty();
                 }
                 Ok(WorkerEvent::Finished(0)) if self.locked && healthy => {
-                    eprintln!("clasp: auth_success");
+                    crate::log("auth_success");
                     self.secret.clear();
                     self.authenticated = true;
                     self.exit = true;
                     break;
                 }
                 _ => {
-                    eprintln!("clasp: auth_failed");
+                    crate::log("auth_failed");
                     self.failure();
                     break;
                 }
@@ -614,7 +614,7 @@ impl App {
                 && self.surfaces[index].size.0 > 0
                 && let Err(error) = self.paint(index, qh)
             {
-                eprintln!("clasp: paint_failed: {error}");
+                crate::log(format_args!("paint_failed: {error}"));
                 // Never unlock on rendering failure. The compositor retains
                 // the last opaque frame if even fallback allocation fails.
                 let dropped = self.attempt.is_some();
@@ -1077,7 +1077,7 @@ impl SessionLockHandler for App {
         if let Some(mut ready) = self.options.ready.take() {
             let _ = ready.write_all(b"L");
         }
-        println!("locked");
+        let _ = writeln!(std::io::stdout(), "locked");
         crate::media::pause_playing();
     }
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
@@ -1111,7 +1111,7 @@ impl SessionLockHandler for App {
                 viewport.set_destination(w as i32, h as i32);
             }
             if let Err(error) = self.paint(index, qh) {
-                eprintln!("clasp: paint_failed: {error}");
+                crate::log(format_args!("paint_failed: {error}"));
             }
         }
     }
@@ -1185,7 +1185,7 @@ impl OutputHandler for App {
         if self.owner.is_some()
             && let Err(error) = self.add_output(output, qh)
         {
-            eprintln!("clasp: output_unavailable: {error}");
+            crate::log(format_args!("output_unavailable: {error}"));
             self.status = "Output unavailable".into();
         }
     }
