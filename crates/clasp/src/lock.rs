@@ -116,8 +116,7 @@ struct App {
     palette: bead_render::Palette,
     light: bool,
     faces: ((String, String, f64), Vec<std::path::PathBuf>),
-    // None when the UI failed to load: views then fail as before and the lock never turns healthy.
-    package: Option<std::sync::Arc<bead_ui::UiPackage>>,
+    package: std::sync::Arc<bead_ui::UiPackage>,
     secret: SecretBuffer,
     attempt: Option<Attempt>,
     retry: Instant,
@@ -169,6 +168,17 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
     }
+    // Before the compositor is asked: a lock that can't unlock strands the user.
+    let package = crate::view::package(&crate::ui_root(), false);
+    if let Some(reason) = refusal(
+        package.is_ok(),
+        crate::pam::dedicated_policy_available(),
+        crate::pam::password_is_empty(),
+    ) {
+        crate::log(reason);
+        return Err(reason.into());
+    }
+    let package = package?;
     let conn = Connection::connect_to_env()?;
     let (globals, queue) = registry_queue_init(&conn)?;
     let qh = queue.handle();
@@ -182,7 +192,6 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let wallpaper_rx = appearance::load(options.wallpaper.clone(), move || loaded.ping());
     let now = Instant::now();
     // Lock acquisition and unlock never wait on the accessibility thread.
-    let package = crate::view::package(&crate::ui_root(), false).ok();
     let a11y_status = a11y::enabled(options.accessibility).then(|| a11y::status(wake.clone()));
     let mut app = App {
         compositor: CompositorState::bind(&globals, &qh)?,
@@ -298,7 +307,7 @@ impl App {
             fractional,
             view: std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 View::lock(
-                    self.package.clone()?,
+                    self.package.clone(),
                     self.palette.clone(),
                     self.faces.1.clone(),
                 )
@@ -881,6 +890,20 @@ impl App {
     }
 }
 
+/// Why a lock taken now could never be unlocked. The caller exits non-zero before the
+/// compositor locks, so a wrapper can start another locker instead.
+fn refusal(ui: bool, policy: bool, empty_password: bool) -> Option<&'static str> {
+    if !ui {
+        Some("lock_refused: the UI package failed to load")
+    } else if !policy {
+        Some("lock_refused: /etc/pam.d/clasp-lock is missing or unsafe")
+    } else if empty_password {
+        Some("lock_refused: this account has no password; set one to use the lock screen")
+    } else {
+        None
+    }
+}
+
 /// Knots shown: the wrong state's, else the submitted count while PAM checks, else what is typed.
 fn knots(wrong: Option<(Instant, usize)>, checking: bool, submitted: usize, typed: usize) -> usize {
     wrong.map_or(if checking { submitted } else { typed }, |w| w.1)
@@ -1381,8 +1404,8 @@ smithay_client_toolkit::delegate_dispatch2!(App);
 mod tests {
     use super::{
         FRAME, GROW, SEED, SHAKE, WRONG, arm_minute, bezier, clock_at, clock_minute, field_motion,
-        frame_failure_status, frame_size, knots, minute_timer, next_wakeup, submit_starts_attempt,
-        wake_source, zoom,
+        frame_failure_status, frame_size, knots, minute_timer, next_wakeup, refusal,
+        submit_starts_attempt, wake_source, zoom,
     };
     use smithay_client_toolkit::reexports::calloop::EventLoop;
     use std::{
@@ -1555,6 +1578,19 @@ mod tests {
             if let Err(error) = view.render(1920, 1200, model) {
                 panic!("grow {grow} bullets {bullets}: {error}");
             }
+        }
+    }
+
+    #[test]
+    fn a_lock_that_could_not_unlock_is_refused() {
+        // Regression (audit 1212 items 2 and 3): these locked, and no password could unlock.
+        assert_eq!(refusal(true, true, false), None);
+        for (ui, policy, empty) in [
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            assert!(refusal(ui, policy, empty).is_some_and(|r| r.starts_with("lock_refused: ")));
         }
     }
 

@@ -27,6 +27,13 @@ policy: wrong passwords are logged, never counted towards a lockout. Each unlock
 logs a harmless `pam_unix(clasp-lock:account): setuid failed`. A wrong password waits 0.25-0.75 s
 (`pam_faildelay` 0.5 s, `nodelay` drops pam_unix's random 1-3 s).
 
+`clasp lock` checks that it can unlock before it locks. It exits non-zero with a `lock_refused:`
+line, and the screen stays unlocked, when this file is missing, a symlink, not root-owned or
+group/other-writable, when its UI files do not load, or when your account has no password (the
+lock never accepts an empty one). The last is asked of pam_unix's own `unix_chkpwd` helper, so an
+account that helper does not know (LDAP, systemd-homed) is not detected. Use a wrapper that starts
+another locker on failure if those cases matter to you.
+
 `auth include system-auth` plus `account include system-auth` also works for the
 unprivileged locker (Arch VM, [C0020](SECURITY-REVIEW.md#end-to-end-pam-check-c0020))
 and adds pam_faillock and whatever else system-auth holds. The cost: three wrong

@@ -19,3 +19,5 @@ printf '%s\n' 'auth required /tmp/clasp-pam-conversation.so' 'account required /
 nice -n 10 runuser -u clasp-test -- env CLASP_CONTAINER_PAM_TEST=1 "$test_binary" real_pam_identity_change_is_denied --ignored --nocapture
 rm /etc/pam.d/clasp-lock
 nice -n 10 runuser -u clasp-test -- env CLASP_CONTAINER_PAM_TEST=1 "$test_binary" real_pam_missing_policy_is_refused --ignored --nocapture
+nice -n 10 passwd -d clasp-test
+nice -n 10 runuser -u clasp-test -- env CLASP_CONTAINER_PAM_TEST=1 "$test_binary" real_account_without_a_password_is_detected --ignored --nocapture

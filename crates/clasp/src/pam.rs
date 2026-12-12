@@ -131,7 +131,7 @@ pub fn serve_worker(mut stream: UnixStream) -> io::Result<()> {
     write_result(&mut stream, result)
 }
 
-fn dedicated_policy_available() -> bool {
+pub fn dedicated_policy_available() -> bool {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     std::fs::OpenOptions::new()
         .read(true)
@@ -139,6 +139,34 @@ fn dedicated_policy_available() -> bool {
         .open("/etc/pam.d/clasp-lock")
         .and_then(|file| file.metadata())
         .is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0)
+}
+
+/// pam_unix's own unprivileged blank-password test: its setuid helper accepts an empty password
+/// under `nullok` only for an account that has none, and logs nothing for the test. A password,
+/// a non-local account or no helper all read as "has a password".
+pub fn password_is_empty() -> bool {
+    use std::{os::unix::ffi::OsStrExt, process::Stdio};
+    let Ok(user) = current_username(unsafe { libc::getuid() }) else {
+        return false;
+    };
+    // Arch's path, then Debian's.
+    ["/usr/bin/unix_chkpwd", "/usr/sbin/unix_chkpwd"]
+        .iter()
+        .any(|helper| {
+            std::process::Command::new(helper)
+                .arg(std::ffi::OsStr::from_bytes(user.as_bytes()))
+                .arg("nullok")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .and_then(|mut child| {
+                    // The password as pam_unix sends it: NUL-terminated, here empty.
+                    let _ = child.stdin.take().map(|mut stdin| stdin.write_all(&[0]));
+                    child.wait()
+                })
+                .is_ok_and(|status| status.success())
+        })
 }
 
 fn same_identity(handle: *mut PamHandle, expected: &CStr) -> bool {
@@ -470,8 +498,16 @@ mod tests {
     #[ignore = "requires a private container PAM policy and throwaway account"]
     fn real_pam_correct_and_incorrect_password() {
         allow_throwaway_container_pam();
+        assert!(!password_is_empty());
         assert_eq!(run_throwaway_pam(b"clasp-test-only"), 0);
         assert_eq!(run_throwaway_pam(b"wrong-throwaway-password"), 1);
+    }
+
+    #[test]
+    #[ignore = "requires the throwaway account with its password deleted"]
+    fn real_account_without_a_password_is_detected() {
+        allow_throwaway_container_pam();
+        assert!(password_is_empty());
     }
 
     /// The private fixture PAM module issues secret, visible, info and error

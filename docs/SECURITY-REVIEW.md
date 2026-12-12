@@ -139,7 +139,11 @@ Dependency audit (cargo-audit 0.23.0): 0 vulnerabilities, 4 unmaintained warning
   later (2FA) prompt, and shows its lockout only as a generic failure, hence the
   pam_unix default ([setup](setup.md#pam-policy)).
 - Lock-mode fail-closed behaviour on render failure means a user without a
-  working UI must recover from a TTY; this is the designed trade-off.
+  working UI must recover from a TTY; this is the designed trade-off. Since C0060 `clasp lock`
+  refuses to start (non-zero, before the compositor locks) when the UI package does not load, the
+  `clasp-lock` policy is missing or unsafe, or the account has no password, so a wrapper can fall
+  back to another locker. A failure after `locked` (a view that stops rendering, a policy removed
+  mid-session) still needs the TTY.
 - An output added while locked after a Clasp upgrade used to re-read the new UI files: closed by C0041 4ffc401 (the lock loads its UI once, Bead `UiPackage`).
 - PAM modules and `unix_chkpwd` may keep their own copies of the password;
   Clasp cannot wipe memory it hands to libpam (DESIGN section 3).
