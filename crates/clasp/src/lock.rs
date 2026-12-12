@@ -1407,6 +1407,7 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> 
             }
             wl_keyboard::Event::Leave { .. } => {
                 app.repeat = None;
+                app.authenticated = false;
                 app.secret.clear();
                 if let Some(k) = &mut app.keyboard {
                     k.reset();

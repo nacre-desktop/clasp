@@ -153,28 +153,49 @@ pub fn dedicated_policy_available() -> bool {
 /// under `nullok` only for an account that has none, and logs nothing for the test. A password,
 /// a non-local account or no helper all read as "has a password".
 pub fn password_is_empty() -> bool {
-    use std::{os::unix::ffi::OsStrExt, process::Stdio};
     let Ok(user) = current_username(unsafe { libc::getuid() }) else {
         return false;
     };
     // Arch's path, then Debian's.
-    ["/usr/bin/unix_chkpwd", "/usr/sbin/unix_chkpwd"]
-        .iter()
-        .any(|helper| {
-            std::process::Command::new(helper)
-                .arg(std::ffi::OsStr::from_bytes(user.as_bytes()))
-                .arg("nullok")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .and_then(|mut child| {
-                    // The password as pam_unix sends it: NUL-terminated, here empty.
-                    let _ = child.stdin.take().map(|mut stdin| stdin.write_all(&[0]));
-                    child.wait()
-                })
-                .is_ok_and(|status| status.success())
-        })
+    let helpers = ["/usr/bin/unix_chkpwd", "/usr/sbin/unix_chkpwd"];
+    blank_accepted(&helpers, user.as_bytes(), Duration::from_secs(2))
+}
+
+/// Asks the first helper that spawns, whatever it answers: on Arch both paths are one file,
+/// and each run hashes a password. No answer within `limit` reads as "has a password".
+fn blank_accepted(helpers: &[&str], user: &[u8], limit: Duration) -> bool {
+    use std::{os::unix::ffi::OsStrExt, process::Stdio};
+    let Some(mut child) = helpers.iter().find_map(|helper| {
+        std::process::Command::new(helper)
+            .arg(std::ffi::OsStr::from_bytes(user))
+            .arg("nullok")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()
+    }) else {
+        return false;
+    };
+    // The password as pam_unix sends it: NUL-terminated, here empty.
+    let _ = child.stdin.take().map(|mut stdin| stdin.write_all(&[0]));
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            _ => {
+                // A hung helper must not hang the lock request. Our own child, by its handle.
+                let _ = child.kill();
+                let _ = child.wait();
+                // Not crate::log: the fuzz crate compiles this file without main.rs.
+                let _ = writeln!(io::stderr(), "clasp: password_check_timed_out");
+                return false;
+            }
+        }
+    }
 }
 
 fn same_identity(handle: *mut PamHandle, expected: &CStr) -> bool {
@@ -503,6 +524,32 @@ mod tests {
         assert_eq!(worker_result(PAM_CONV_ERR, true), 2);
         assert_eq!(worker_result(PAM_NEW_AUTHTOK_REQD, true), 3);
         assert_eq!(worker_result(PAM_ACCT_EXPIRED, true), 4);
+    }
+
+    #[test]
+    fn the_blank_password_check_asks_one_helper_and_is_bounded() {
+        // Stub helpers: `true` accepts, `false` refuses, `yes` never answers.
+        let s = Duration::from_secs;
+        assert!(blank_accepted(&["/usr/bin/true"], b"x", s(10)));
+        assert!(blank_accepted(
+            &["/nonexistent", "/usr/bin/true"],
+            b"x",
+            s(10)
+        ));
+        // The first that spawns decides: its refusal is not retried on the next path.
+        assert!(!blank_accepted(
+            &["/usr/bin/false", "/usr/bin/true"],
+            b"x",
+            s(10)
+        ));
+        assert!(!blank_accepted(&["/nonexistent"], b"x", s(10)));
+        let start = std::time::Instant::now();
+        assert!(!blank_accepted(
+            &["/usr/bin/yes"],
+            b"x",
+            Duration::from_millis(50)
+        ));
+        assert!(start.elapsed() < s(5));
     }
 
     #[test]

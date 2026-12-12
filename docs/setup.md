@@ -35,7 +35,9 @@ denial) and "Can't check the password right now" (the policy file or the PAM wor
 line, and the screen stays unlocked, when this file is missing, a symlink, not root-owned or
 group/other-writable, when its UI files do not load, or when your account has no password (the
 lock never accepts an empty one). The last is asked of pam_unix's own `unix_chkpwd` helper, so an
-account that helper does not know (LDAP, systemd-homed) is not detected. Use a wrapper that starts
+account that helper does not know (LDAP, systemd-homed) is not detected. The helper gets 2 s:
+with no answer the lock proceeds as if the account had a password. The account-name lookup before
+it (`getpwuid_r`, through NSS) has no such bound. Use a wrapper that starts
 another locker on failure if those cases matter to you.
 
 `auth include system-auth` plus `account include system-auth` also works for the
