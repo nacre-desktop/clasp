@@ -22,6 +22,7 @@ const TEXT_INFO: i32 = 4;
 const PAM_SUCCESS: i32 = 0;
 const PAM_AUTH_ERR: i32 = 7;
 const PAM_USER: i32 = 2;
+const PAM_NEW_AUTHTOK_REQD: i32 = 12;
 const PAM_CONV_ERR: i32 = 19;
 const PAM_SILENT: i32 = 0x8000;
 const PAM_DISALLOW_NULL_AUTHTOK: i32 = 0x0001;
@@ -112,23 +113,30 @@ pub fn serve_worker(mut stream: UnixStream) -> io::Result<()> {
     if status == PAM_SUCCESS && !same_identity(handle, &username) {
         status = PAM_AUTH_ERR;
     }
+    let mut account = false;
     if status == PAM_SUCCESS {
         status = unsafe { pam_acct_mgmt(handle, PAM_SILENT) };
+        account = status != PAM_SUCCESS;
     }
     if status == PAM_SUCCESS && !same_identity(handle, &username) {
         status = PAM_AUTH_ERR;
     }
-    let result = if status == PAM_SUCCESS {
-        0
-    } else if status == PAM_CONV_ERR {
-        2
-    } else {
-        1
-    };
     unsafe {
         pam_end(handle, status);
     }
-    write_result(&mut stream, result)
+    write_result(&mut stream, worker_result(status, account))
+}
+
+/// The result byte (see `WorkerEvent`) for the final PAM status; `account` when pam_acct_mgmt
+/// returned it.
+fn worker_result(status: i32, account: bool) -> u8 {
+    match status {
+        PAM_SUCCESS => 0,
+        PAM_CONV_ERR => 2,
+        PAM_NEW_AUTHTOK_REQD if account => 3,
+        _ if account => 4,
+        _ => 1,
+    }
 }
 
 pub fn dedicated_policy_available() -> bool {
@@ -192,8 +200,8 @@ pub enum PromptStyle {
 }
 
 /// One bounded worker event. Prompt content is public PAM text; never render
-/// it as markup. Finished status is 0 success, 1 authentication/account denial,
-/// 2 worker/conversation failure.
+/// it as markup. Finished status is 0 success, 1 authentication denial, 2 worker, policy or
+/// conversation failure, 3 expired password, 4 another account-stage denial.
 pub enum WorkerEvent {
     Prompt(PromptStyle, Vec<u8>),
     Finished(u8),
@@ -202,7 +210,7 @@ pub enum WorkerEvent {
 pub fn read_prompt<R: Read>(stream: &mut R) -> io::Result<WorkerEvent> {
     let (kind, payload) = read_frame(stream)?;
     if kind == 5 {
-        if payload.len() != 1 || payload[0] > 2 {
+        if payload.len() != 1 || payload[0] > 4 {
             return Err(invalid_data("invalid worker result"));
         }
         return Ok(WorkerEvent::Finished(payload[0]));
@@ -483,6 +491,18 @@ mod tests {
             WorkerEvent::Finished(0)
         ));
         join.join().unwrap();
+    }
+
+    #[test]
+    fn pam_statuses_map_to_distinct_results() {
+        // Regression (audit 1212 item 7): an expired password and a lost policy read as 1.
+        const PAM_ACCT_EXPIRED: i32 = 13;
+        assert_eq!(worker_result(PAM_SUCCESS, false), 0);
+        assert_eq!(worker_result(PAM_AUTH_ERR, false), 1);
+        assert_eq!(worker_result(PAM_CONV_ERR, false), 2);
+        assert_eq!(worker_result(PAM_CONV_ERR, true), 2);
+        assert_eq!(worker_result(PAM_NEW_AUTHTOK_REQD, true), 3);
+        assert_eq!(worker_result(PAM_ACCT_EXPIRED, true), 4);
     }
 
     #[test]

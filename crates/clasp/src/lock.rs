@@ -437,6 +437,7 @@ impl App {
                     Instant::now() >= self.retry,
                 ) {
                     self.submitted = self.secret.char_count();
+                    self.status.clear();
                     match Attempt::start(self.wake.clone()) {
                         Ok(mut attempt) => {
                             attempt.prefilled = true;
@@ -610,9 +611,19 @@ impl App {
                     self.exit = true;
                     break;
                 }
-                _ => {
-                    crate::log("auth_failed");
-                    self.failure();
+                event => {
+                    let result = match event {
+                        Ok(WorkerEvent::Finished(result)) => Some(result),
+                        _ => None,
+                    };
+                    if let Some(status) = attempt_status(result) {
+                        crate::log("auth_unavailable");
+                        self.cancel();
+                        self.status = status.into();
+                    } else {
+                        crate::log("auth_failed");
+                        self.failure();
+                    }
                     break;
                 }
             }
@@ -915,6 +926,18 @@ fn knots(wrong: Option<(Instant, usize)>, checking: bool, submitted: usize, type
 /// against the account.
 fn submit_starts_attempt(secret_len: usize, healthy: bool, backoff_over: bool) -> bool {
     secret_len > 0 && healthy && backoff_over
+}
+
+/// The status for an attempt that ended without success, by the worker's result (None: the
+/// worker died or timed out). None back is a wrong password, the only case with the shake and
+/// the 1 s backoff.
+fn attempt_status(result: Option<u8>) -> Option<&'static str> {
+    match result {
+        Some(1) => None,
+        Some(3) => Some("Your password has expired"),
+        Some(4) => Some("Account unavailable"),
+        _ => Some("Can't check the password right now"),
+    }
 }
 
 /// The status a failed frame leaves: a message only when it dropped an attempt in flight.
@@ -1403,7 +1426,7 @@ smithay_client_toolkit::delegate_dispatch2!(App);
 #[cfg(test)]
 mod tests {
     use super::{
-        FRAME, GROW, SEED, SHAKE, WRONG, arm_minute, bezier, clock_at, clock_minute, field_motion,
+        FRAME, GROW, SEED, SHAKE, WRONG, arm_minute, attempt_status, bezier, clock_at, clock_minute, field_motion,
         frame_failure_status, frame_size, knots, minute_timer, next_wakeup, refusal,
         submit_starts_attempt, wake_source, zoom,
     };
@@ -1591,6 +1614,20 @@ mod tests {
             (true, true, true),
         ] {
             assert!(refusal(ui, policy, empty).is_some_and(|r| r.starts_with("lock_refused: ")));
+        }
+    }
+
+    #[test]
+    fn only_a_wrong_password_reads_as_wrong() {
+        // Regression (audit 1212 item 7): every failure read "Wrong password. Try again."
+        assert_eq!(attempt_status(Some(1)), None);
+        assert_eq!(attempt_status(Some(3)), Some("Your password has expired"));
+        assert_eq!(attempt_status(Some(4)), Some("Account unavailable"));
+        for result in [Some(2), None] {
+            assert_eq!(
+                attempt_status(result),
+                Some("Can't check the password right now")
+            );
         }
     }
 

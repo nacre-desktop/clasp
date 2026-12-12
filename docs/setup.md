@@ -27,6 +27,10 @@ policy: wrong passwords are logged, never counted towards a lockout. Each unlock
 logs a harmless `pam_unix(clasp-lock:account): setuid failed`. A wrong password waits 0.25-0.75 s
 (`pam_faildelay` 0.5 s, `nodelay` drops pam_unix's random 1-3 s).
 
+A wrong password shows "Wrong password. Try again." Other failures say what they are: "Your
+password has expired" (change it from a TTY), "Account unavailable" (another account-stage
+denial) and "Can't check the password right now" (the policy file or the PAM worker failed).
+
 `clasp lock` checks that it can unlock before it locks. It exits non-zero with a `lock_refused:`
 line, and the screen stays unlocked, when this file is missing, a symlink, not root-owned or
 group/other-writable, when its UI files do not load, or when your account has no password (the
