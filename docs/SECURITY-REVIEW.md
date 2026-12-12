@@ -144,6 +144,7 @@ Dependency audit (cargo-audit 0.23.0): 0 vulnerabilities, 4 unmaintained warning
   `clasp-lock` policy is missing or unsafe, or the account has no password, so a wrapper can fall
   back to another locker. A failure after `locked` (a view that stops rendering, a policy removed
   mid-session) still needs the TTY.
+- A PAM success that arrives while an output is unhealthy (hot-plugged or back from resume during the check) is held, not reported as wrong (C0060): it unlocks at the first tick where every output is healthy, and Escape, a new attempt, an output or keyboard removal, a failed frame, the compositor's `finished` or 10 s without health drop it. `unlock()` is still reached only with `authenticated && locked`, and `authenticated` is still set only by the live attempt's success.
 - An output added while locked after a Clasp upgrade used to re-read the new UI files: closed by C0041 4ffc401 (the lock loads its UI once, Bead `UiPackage`).
 - PAM modules and `unix_chkpwd` may keep their own copies of the password;
   Clasp cannot wipe memory it hands to libpam (DESIGN section 3).

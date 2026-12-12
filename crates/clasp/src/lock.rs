@@ -126,7 +126,9 @@ struct App {
     status: String,
     locked: bool,
     exit: bool,
+    /// A live PAM success, and when it arrived: it unlocks once every output is healthy.
     authenticated: bool,
+    held: Instant,
     options: Options,
     wallpaper_rx: Receiver<Option<Wallpaper>>,
     wallpaper: Option<Wallpaper>,
@@ -224,6 +226,7 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
         locked: false,
         exit: false,
         authenticated: false,
+        held: now,
         options,
         wallpaper_rx,
         wallpaper: None,
@@ -343,6 +346,7 @@ impl App {
         }
     }
     fn cancel(&mut self) {
+        self.authenticated = false;
         self.awake = None;
         self.wrong = None;
         self.secret.clear();
@@ -359,6 +363,7 @@ impl App {
     fn failure(&mut self) {
         // The knots are only a count of what was typed; the secret itself goes now.
         self.wrong = Some((Instant::now(), self.submitted));
+        self.authenticated = false;
         self.secret.clear();
         self.attempt = None;
         self.retry = Instant::now() + Duration::from_secs(1);
@@ -437,6 +442,7 @@ impl App {
                     Instant::now() >= self.retry,
                 ) {
                     self.submitted = self.secret.char_count();
+                    self.authenticated = false;
                     self.status.clear();
                     match Attempt::start(self.wake.clone()) {
                         Ok(mut attempt) => {
@@ -568,7 +574,6 @@ impl App {
         if animating {
             self.dirty();
         }
-        let healthy = self.healthy();
         while let Some(event) = self.attempt.as_mut().and_then(Attempt::poll) {
             match event {
                 Ok(WorkerEvent::Prompt(style, text)) => {
@@ -604,11 +609,12 @@ impl App {
                     }
                     self.dirty();
                 }
-                Ok(WorkerEvent::Finished(0)) if self.locked && healthy => {
+                Ok(WorkerEvent::Finished(0)) if self.locked => {
                     crate::log("auth_success");
                     self.secret.clear();
+                    self.attempt = None;
                     self.authenticated = true;
-                    self.exit = true;
+                    self.held = now;
                     break;
                 }
                 event => {
@@ -637,9 +643,21 @@ impl App {
                 crate::log(format_args!("paint_failed: {error}"));
                 // Never unlock on rendering failure. The compositor retains
                 // the last opaque frame if even fallback allocation fails.
-                let dropped = self.attempt.is_some();
+                let dropped = self.attempt.is_some() || self.authenticated;
                 self.cancel();
                 self.status = frame_failure_status(dropped).into();
+            }
+        }
+        // After the paints: an output hot-plugged or back from resume during the check is
+        // unhealthy until its first frame, and the success waits for it instead of reading as wrong.
+        if self.authenticated {
+            match held_success(self.healthy(), now.duration_since(self.held)) {
+                Some(true) => self.exit = true,
+                Some(false) => {
+                    self.cancel();
+                    self.status = frame_failure_status(true).into();
+                }
+                None => (),
             }
         }
         // A surface still dirty without a pending frame failed to allocate: retry each frame.
@@ -657,6 +675,7 @@ impl App {
                 (target == 1.).then_some(typing_idle),
                 self.attempt.as_ref().map(Attempt::deadline),
                 self.wrong.map(|(at, _)| at + WRONG),
+                self.authenticated.then_some(self.held + HOLD),
             ],
         )
     }
@@ -755,7 +774,7 @@ impl App {
         let count = self.secret.char_count();
         let wrong = self.wrong.is_some();
         // An attempt is in flight and PAM, not the user, holds the next move.
-        let checking = self.attempt.as_ref().is_some_and(|a| !a.waiting);
+        let checking = self.authenticated || self.attempt.as_ref().is_some_and(|a| !a.waiting);
         // The two-step power confirm text takes the label slot.
         let (prompt, status) = if self.confirm.is_some() {
             (self.status.clone(), String::new())
@@ -937,6 +956,19 @@ fn attempt_status(result: Option<u8>) -> Option<&'static str> {
         Some(3) => Some("Your password has expired"),
         Some(4) => Some("Account unavailable"),
         _ => Some("Can't check the password right now"),
+    }
+}
+
+/// How long a PAM success waits for every output to turn healthy before it is dropped.
+const HOLD: Duration = Duration::from_secs(10);
+
+/// What a held success does: unlock (true) once every output is healthy, lapse (false) after
+/// `HOLD` so a stale success can't unlock an unattended screen later, else wait.
+fn held_success(healthy: bool, age: Duration) -> Option<bool> {
+    if healthy {
+        Some(true)
+    } else {
+        (age >= HOLD).then_some(false)
     }
 }
 
@@ -1127,6 +1159,7 @@ impl SessionLockHandler for App {
         crate::media::pause_playing();
     }
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        self.authenticated = false;
         self.exit = true;
     }
     fn configure(
@@ -1426,8 +1459,8 @@ smithay_client_toolkit::delegate_dispatch2!(App);
 #[cfg(test)]
 mod tests {
     use super::{
-        FRAME, GROW, SEED, SHAKE, WRONG, arm_minute, attempt_status, bezier, clock_at, clock_minute, field_motion,
-        frame_failure_status, frame_size, knots, minute_timer, next_wakeup, refusal,
+        FRAME, GROW, HOLD, SEED, SHAKE, WRONG, arm_minute, attempt_status, bezier, clock_at, clock_minute, field_motion,
+        frame_failure_status, frame_size, held_success, knots, minute_timer, next_wakeup, refusal,
         submit_starts_attempt, wake_source, zoom,
     };
     use smithay_client_toolkit::reexports::calloop::EventLoop;
@@ -1615,6 +1648,21 @@ mod tests {
         ] {
             assert!(refusal(ui, policy, empty).is_some_and(|r| r.starts_with("lock_refused: ")));
         }
+    }
+
+    #[test]
+    fn a_success_waits_for_unhealthy_outputs_then_lapses() {
+        // Regression (audit 1212 item 5): a correct password read as wrong while an output
+        // was unhealthy.
+        let s = Duration::from_secs;
+        assert_eq!(held_success(true, s(0)), Some(true));
+        assert_eq!(held_success(false, s(0)), None);
+        assert_eq!(held_success(false, HOLD - s(1)), None);
+        assert_eq!(held_success(false, HOLD), Some(false));
+        // Healthy in time wins; the loop wakes for the lapse.
+        assert_eq!(held_success(true, HOLD), Some(true));
+        let now = Instant::now();
+        assert_eq!(next_wakeup(now, false, [Some(now + HOLD)]), Some(HOLD));
     }
 
     #[test]
