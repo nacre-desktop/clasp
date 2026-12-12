@@ -112,6 +112,9 @@ struct App {
     keyboards: Vec<(wl_seat::WlSeat, wl_keyboard::WlKeyboard)>,
     pointers: Vec<(wl_seat::WlSeat, wl_pointer::WlPointer)>,
     keyboard: Option<Keyboard>,
+    /// The compositor's repeat (delay, gap), and the held key with its next repeat.
+    repeat_info: Option<(Duration, Duration)>,
+    repeat: Option<(u32, Instant)>,
     renderer: Box<dyn Renderer>,
     palette: bead_render::Palette,
     light: bool,
@@ -211,6 +214,8 @@ pub fn run(mut options: Options) -> Result<(), Box<dyn std::error::Error>> {
         keyboards: vec![],
         pointers: vec![],
         keyboard: None,
+        repeat_info: None,
+        repeat: None,
         renderer: bead_render::renderer(RendererKind::Cpu)?,
         palette,
         light,
@@ -346,6 +351,7 @@ impl App {
         }
     }
     fn cancel(&mut self) {
+        self.repeat = None;
         self.authenticated = false;
         self.awake = None;
         self.wrong = None;
@@ -523,6 +529,15 @@ impl App {
             delta = delta.min(FRAME.as_secs_f32());
         }
         self.last_tick = now;
+        if let (Some((raw, at)), Some((_, gap))) = (self.repeat, self.repeat_info)
+            && now >= at
+        {
+            // One repeat per tick: a stalled loop does not replay a burst.
+            self.repeat = Some((raw, now + gap));
+            if let Some(key) = self.keyboard.as_mut().map(|k| k.key(raw)).filter(repeats) {
+                self.key(key);
+            }
+        }
         let duration = appearance::motion_token("transitionSeconds");
         let reveal = self.reveal;
         // The heads fade in together, once each has its backdrop.
@@ -676,6 +691,7 @@ impl App {
                 self.attempt.as_ref().map(Attempt::deadline),
                 self.wrong.map(|(at, _)| at + WRONG),
                 self.authenticated.then_some(self.held + HOLD),
+                self.repeat.map(|(_, at)| at),
             ],
         )
     }
@@ -957,6 +973,20 @@ fn attempt_status(result: Option<u8>) -> Option<&'static str> {
         Some(4) => Some("Account unavailable"),
         _ => Some("Can't check the password right now"),
     }
+}
+
+/// Editing keys repeat while held; Enter, Escape, Tab and the layout key never do.
+fn repeats(key: &Key) -> bool {
+    matches!(key, Key::Backspace | Key::Character(_))
+}
+
+/// wl_keyboard.repeat_info (keys per second, ms before the first repeat) as (delay, gap), at
+/// most one repeat per frame; None when the compositor disables repeat.
+fn repeat_schedule(rate: i32, delay: i32) -> Option<(Duration, Duration)> {
+    (rate > 0 && delay >= 0).then(|| {
+        let gap = Duration::from_secs(1) / rate as u32;
+        (Duration::from_millis(delay as u64), gap.max(FRAME))
+    })
 }
 
 /// How long a PAM success waits for every output to turn healthy before it is dropped.
@@ -1376,6 +1406,7 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> 
                 }
             }
             wl_keyboard::Event::Leave { .. } => {
+                app.repeat = None;
                 app.secret.clear();
                 if let Some(k) = &mut app.keyboard {
                     k.reset();
@@ -1394,14 +1425,35 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_keyboard::WlKeyboard, App> 
                 }
                 app.dirty();
             }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                app.repeat_info = repeat_schedule(rate, delay);
+                app.repeat = None;
+            }
             wl_keyboard::Event::Key {
-                key,
-                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                key: raw,
+                state: WEnum::Value(state),
                 ..
             } => {
-                if let Some(k) = &mut app.keyboard {
-                    let key = k.key(key);
-                    app.key(key);
+                use wl_keyboard::KeyState::{Pressed, Released};
+                // A press replaces the repeating key; only that key's release stops it.
+                if state != Released || app.repeat.is_some_and(|(held, _)| held == raw) {
+                    app.repeat = None;
+                }
+                if state != Released
+                    && let Some(k) = &mut app.keyboard
+                {
+                    let key = k.key(raw);
+                    let repeats = repeats(&key);
+                    if state == Pressed
+                        && repeats
+                        && let Some((delay, _)) = app.repeat_info
+                    {
+                        app.repeat = Some((raw, Instant::now() + delay));
+                    }
+                    // Since wl_seat 10 the compositor may send the repeats itself.
+                    if state == Pressed || repeats {
+                        app.key(key);
+                    }
                 }
             }
             _ => (),
@@ -1459,9 +1511,10 @@ smithay_client_toolkit::delegate_dispatch2!(App);
 #[cfg(test)]
 mod tests {
     use super::{
-        FRAME, GROW, HOLD, SEED, SHAKE, WRONG, arm_minute, attempt_status, bezier, clock_at, clock_minute, field_motion,
-        frame_failure_status, frame_size, held_success, knots, minute_timer, next_wakeup, refusal,
-        submit_starts_attempt, wake_source, zoom,
+        FRAME, GROW, HOLD, SEED, SHAKE, WRONG, arm_minute, attempt_status, bezier, clock_at,
+        clock_minute, field_motion, frame_failure_status, frame_size, held_success, knots,
+        minute_timer, next_wakeup, refusal, repeat_schedule, repeats, submit_starts_attempt,
+        wake_source, zoom,
     };
     use smithay_client_toolkit::reexports::calloop::EventLoop;
     use std::{
@@ -1663,6 +1716,32 @@ mod tests {
         assert_eq!(held_success(true, HOLD), Some(true));
         let now = Instant::now();
         assert_eq!(next_wakeup(now, false, [Some(now + HOLD)]), Some(HOLD));
+    }
+
+    #[test]
+    fn held_editing_keys_repeat_on_the_compositors_schedule() {
+        // Regression (audit 1212 item 6): holding Backspace deleted one character.
+        use crate::keyboard::Key;
+        let ms = Duration::from_millis;
+        assert_eq!(repeat_schedule(25, 600), Some((ms(600), ms(40))));
+        // Rate 0 disables repeat; an absurd rate is one repeat per frame, never a busy loop.
+        assert_eq!(repeat_schedule(0, 600), None);
+        assert_eq!(repeat_schedule(-1, 600), None);
+        assert_eq!(repeat_schedule(25, -1), None);
+        assert_eq!(repeat_schedule(i32::MAX, 0), Some((ms(0), FRAME)));
+        assert!(repeats(&Key::Backspace) && repeats(&Key::Character(97)));
+        for key in [
+            Key::Enter,
+            Key::Escape,
+            Key::Clear,
+            Key::Tab(false),
+            Key::Layout,
+        ] {
+            assert!(!repeats(&key));
+        }
+        // The next repeat is a loop deadline.
+        let now = Instant::now();
+        assert_eq!(next_wakeup(now, false, [Some(now + ms(40))]), Some(ms(40)));
     }
 
     #[test]
